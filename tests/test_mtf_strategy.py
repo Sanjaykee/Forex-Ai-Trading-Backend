@@ -315,3 +315,77 @@ def test_jpy_pip_convention():
     for t in result["all_trades"]:
         assert abs(t["risk_pips"]) < 500, f"JPY risk_pips suspiciously large: {t['risk_pips']}"
         assert abs(t["risk_pips"]) > 0.5, f"JPY risk_pips suspiciously small: {t['risk_pips']}"
+
+
+# ── Option B: U1 H4 Gate & U6 Sniper Tier ────────────────────────────────────
+
+def _make_d1_trending(n: int = 40, step: float = 0.0020) -> pd.DataFrame:
+    times = pd.date_range("2026-06-01", periods=n, freq="1D")
+    closes = 1.1000 + np.arange(n) * step
+    return pd.DataFrame({
+        "time": times,
+        "open": closes - step * 0.5,
+        "high": closes + abs(step) * 0.6,
+        "low": closes - abs(step) * 0.6,
+        "close": closes,
+    })
+
+
+def test_check_h4_alignment_zero_lookahead_and_direction():
+    from app.analysis.smc.mtf_strategy import check_h4_alignment
+
+    # 60 closed H4 bars trending UP (bullish EMA20 > EMA50)
+    times = pd.date_range("2026-06-01 00:00", periods=60, freq="4h")
+    closes = 1.1000 + np.arange(60) * 0.0005
+    # Inject a future forming bar at index 59 (12:00) that crashes — must NOT be seen at 13:00!
+    closes[-1] = 1.0500
+    df_h4 = pd.DataFrame({"time": times, "close": closes})
+
+    t_m5 = times[-1] + pd.Timedelta(hours=1)  # 13:00: 12:00 bar is still forming
+    ok_buy, _ = check_h4_alignment(df_h4, t_m5, float(closes[-2]), "BUY")
+    ok_sell, _ = check_h4_alignment(df_h4, t_m5, float(closes[-2]), "SELL")
+    assert ok_buy is True
+    assert ok_sell is False
+
+
+def test_classify_u6_sniper_tier_criteria():
+    from app.analysis.smc.mtf_strategy import classify_u6_sniper_tier
+
+    df_d1 = _make_d1_trending(40)
+    t_m5 = pd.Timestamp("2026-07-15 14:00:00")  # 14:00 UTC (non-Judas)
+
+    base_setup = {
+        "setup_class": "A+ TRADE",
+        "m15_location": "DISCOUNT",
+        "liquidity_type": "London Session Low (SSL)",
+        "entry_time": t_m5,
+    }
+
+    is_sniper, mult, tier = classify_u6_sniper_tier("EURUSD", base_setup, df_d1, t_m5)
+    assert is_sniper is True
+    assert mult == 2.0
+    assert tier == "U6_SNIPER"
+
+    # USDJPY & NZDUSD not in SNIPER_PAIRS -> U1_STANDARD
+    assert classify_u6_sniper_tier("USDJPY", base_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
+    assert classify_u6_sniper_tier("NZDUSD", base_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
+
+    # Equilibrium -> U1_STANDARD
+    eq_setup = {**base_setup, "m15_location": "EQUILIBRIUM"}
+    assert classify_u6_sniper_tier("EURUSD", eq_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
+
+    # Major M5 Swing -> now allowed in U6_SNIPER
+    m5_setup = {**base_setup, "liquidity_type": "Major M5 Swing Low (SSL)"}
+    assert classify_u6_sniper_tier("EURUSD", m5_setup, df_d1, t_m5) == (True, 2.0, "U6_SNIPER")
+
+    # Judas open hour (08:00 UTC) -> U1_STANDARD
+    judas_setup = {**base_setup, "entry_time": pd.Timestamp("2026-07-15 08:15:00")}
+    assert classify_u6_sniper_tier("EURUSD", judas_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
+
+
+def test_option_b_excludes_audusd_and_gbpjpy():
+    from app.signals.scanner import PAIRS as SCANNER_PAIRS
+    from app.mt5.source_router import PAIRS as ROUTER_PAIRS
+    assert len(SCANNER_PAIRS) == 7
+    assert "AUDUSD" not in SCANNER_PAIRS and "GBPJPY" not in SCANNER_PAIRS
+    assert SCANNER_PAIRS == ROUTER_PAIRS

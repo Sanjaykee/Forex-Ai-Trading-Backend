@@ -1160,8 +1160,7 @@ def classify_u6_sniper_tier(
       2. Closed D1 ADX(14) >= 20.0 (when df_d1 is provided)
       3. Pure MTF SMC setup (excludes Asian Range Fade)
       4. True Discount/Premium (excludes EQUILIBRIUM)
-      5. Institutional Macro / EQH / EQL liquidity sweep (excludes Major M5 Swing)
-      6. Outside Judas open stop-run hours (00, 07, 08, 12 UTC)
+      5. Outside Judas open stop-run hours (00, 07, 08, 12 UTC)
     Returns (is_sniper, risk_multiplier, tier_name).
     """
     if symbol.upper() not in SNIPER_PAIRS:
@@ -1169,8 +1168,6 @@ def classify_u6_sniper_tier(
     if "Asian Range Fade" in str(setup.get("setup_class", "")):
         return False, 1.0, "U1_STANDARD"
     if str(setup.get("m15_location", "")).upper() == "EQUILIBRIUM":
-        return False, 1.0, "U1_STANDARD"
-    if "Major M5 Swing" in str(setup.get("liquidity_type", "")):
         return False, 1.0, "U1_STANDARD"
 
     entry_hr = pd.Timestamp(setup.get("entry_time") or t_m5).hour
