@@ -14,8 +14,8 @@ from app.analysis.smc.mtf_strategy import run_mtf_smc_backtest
 from app.risk.position_sizer import (
     calculate_lot_size, actual_risk_usd, _get_instrument_params
 )
-PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD",
-         "NZDUSD", "USDCAD", "EURJPY", "GBPJPY"]
+PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF",
+         "NZDUSD", "USDCAD", "EURJPY"]
 
 TODAY      = str(date.today())
 START_DATE = sys.argv[1] if len(sys.argv) > 1 else TODAY
@@ -90,7 +90,7 @@ except Exception:
     pass
 
 # Context lookback needed before start_date so the strategy has enough history
-_CONTEXT = {"H1": timedelta(days=120), "M15": timedelta(days=60), "M5": timedelta(days=30), "M3": timedelta(days=20)}
+_CONTEXT = {"D1": timedelta(days=90), "H4": timedelta(days=60), "H1": timedelta(days=120), "M15": timedelta(days=60), "M5": timedelta(days=30), "M3": timedelta(days=20)}
 
 _range_fetcher = get_candles_range_fetcher()
 _candle_cache: dict = {}
@@ -137,13 +137,18 @@ def trade_financials(t):
     sl_pips   = round(sl_dist / pip_size, 1)
     tp_pips   = round(tp_dist / pip_size, 1)
 
+    risk_mult = float(t.get("risk_multiplier", 1.0))
+    scaled_risk = RISK_USD * risk_mult
+
     if t.get("lot") and float(t["lot"]) > 0:
         lot = float(t["lot"])
     else:
-        lot = calculate_lot_size(RISK_USD, entry, sl, SYM_INFO, symbol)
+        lot = calculate_lot_size(scaled_risk, entry, sl, SYM_INFO, symbol)
 
     risk_amt  = actual_risk_usd(lot, entry, sl, symbol)
     reward_amt = round(lot * (tp_pips * pip_val), 2)
+    spread_pips = float(t.get("spread_pips", 1.5))
+    spread_cost_usd = round(lot * (spread_pips * pip_val), 2)
 
     if t["result"] == "WIN":
         pnl = reward_amt
@@ -151,22 +156,26 @@ def trade_financials(t):
         pnl = -risk_amt
 
     return {
-        "lot":        lot,
-        "sl_pips":    sl_pips,
-        "tp_pips":    tp_pips,
-        "risk_amt":   risk_amt,
-        "reward_amt": reward_amt,
-        "pnl":        pnl,
+        "lot":             lot,
+        "sl_pips":         sl_pips,
+        "tp_pips":         tp_pips,
+        "risk_amt":        risk_amt,
+        "reward_amt":      reward_amt,
+        "pnl":             pnl,
+        "spread_cost_usd": spread_cost_usd,
+        "spread_adj_pnl":  round(pnl - spread_cost_usd, 2),
+        "risk_multiplier": risk_mult,
     }
 
 
 def print_trade(idx, t, fin):
     result  = t["result"]
     tag     = "[WIN] " if result == "WIN" else "[LOSS]"
+    tier    = "U6 SNIPER %.1fx" % fin["risk_multiplier"] if t.get("is_sniper") else "U1 STD %.1fx" % fin["risk_multiplier"]
     pnl_str = "+$%.2f" % fin["pnl"] if fin["pnl"] >= 0 else "-$%.2f" % abs(fin["pnl"])
 
     print("")
-    print("  Trade #%d  %s  %s %s" % (idx, tag, t["pair"], t["direction"]))
+    print("  Trade #%d  %s  %s %s  [%s]" % (idx, tag, t["pair"], t["direction"], tier))
     print("  %-18s %s" % ("Entry Price:",    t["entry"]))
     print("  %-18s %s  (%.1f pips)" % ("Stop Loss:",  t["stop_loss"],  fin["sl_pips"]))
     print("  %-18s %s  (%.1f pips)" % ("Take Profit:", t["take_profit"], fin["tp_pips"]))
@@ -207,11 +216,13 @@ def run():
 
     for symbol in PAIRS:
         print("  Fetching %s..." % symbol, end=" ", flush=True)
+        df_d1  = load_candles(symbol, "D1")
+        df_h4  = load_candles(symbol, "H4")
         df15   = load_candles(symbol, "H1")
         df_m15 = load_candles(symbol, "M15")
         df5    = load_candles(symbol, "M5")
         df3    = load_candles(symbol, "M3")
-        print("H1=%d M15=%d M5=%d M3=%d" % (len(df15), len(df_m15), len(df5), len(df3)), flush=True)
+        print("D1=%d H4=%d H1=%d M15=%d M5=%d M3=%d" % (len(df_d1), len(df_h4), len(df15), len(df_m15), len(df5), len(df3)), flush=True)
 
         if df15.empty or df5.empty or df3.empty:
             print("\n[%s] SKIPPED - no data from active source" % symbol)
@@ -335,6 +346,8 @@ def run():
                 max_daily_loss_r=float(max_losses_day),
                 max_consec_losses=max_consec_loss,
                 df_m15=df_m15,
+                df_h4=df_h4,
+                df_d1=df_d1,
             )
             trades = result["all_trades"]
             total  = result["total_signals"]
@@ -391,11 +404,9 @@ def run():
     win_rate      = round(total_wins / total_signals * 100, 1) if total_signals else 0.0
     total_pnl     = round(sum(fin["pnl"]        for _, fin in all_trades), 2)
     total_risked  = round(sum(fin["risk_amt"]    for _, fin in all_trades), 2)
-    total_target  = round(sum(fin["reward_amt"]  for t, fin in all_trades if t["result"] == "WIN"), 2)
-    total_lost    = round(sum(fin["risk_amt"]     for t, fin in all_trades if t["result"] == "LOSS"), 2)
-    spread_adj_net_r_total = round(sum(p.get("spread_adj_net_r", 0.0) for p in pair_results), 2)
-    # Convert spread-adj net R to USD at $1 risk/trade
-    spread_adj_pnl = round(spread_adj_net_r_total * RISK_USD, 2)
+    total_target  = round(sum(fin["reward_amt"]     for t, fin in all_trades if t["result"] == "WIN"), 2)
+    total_lost    = round(sum(fin["risk_amt"]       for t, fin in all_trades if t["result"] == "LOSS"), 2)
+    spread_adj_pnl = round(sum(fin["spread_adj_pnl"] for _, fin in all_trades), 2)
 
     print("\n" + "=" * 65)
     print("  FINAL SUMMARY  %s to %s" % (START_DATE, END_DATE))
@@ -453,6 +464,33 @@ def run():
             sign = "+" if d["pnl"] >= 0 else ""
             print("  %-14s %7d %4d %4d %5.1f%%  %s$%.2f" % (
                 sess, d["trades"], d["wins"], d["losses"], wr, sign, abs(d["pnl"])
+            ))
+
+    # ── Per-Tier Summary (Option B: U1 Standard vs U6 Sniper) ───────────────
+    tier_map: dict = {}
+    for t, fin in all_trades:
+        tr = t.get("strategy_tier", "U1_STANDARD")
+        if tr not in tier_map:
+            tier_map[tr] = {"trades": 0, "wins": 0, "losses": 0, "pnl": 0.0}
+        tier_map[tr]["trades"] += 1
+        if t["result"] == "WIN":
+            tier_map[tr]["wins"] += 1
+        else:
+            tier_map[tr]["losses"] += 1
+        tier_map[tr]["pnl"] += fin["pnl"]
+    if tier_map:
+        print("\n  Per-Tier Summary (Option B):")
+        print("  %-14s %7s %4s %4s %6s %10s" % (
+            "Tier", "Trades", "W", "L", "WR%", "Net P&L"))
+        print("  " + "-" * 54)
+        for tr in ["U6_SNIPER", "U1_STANDARD"]:
+            if tr not in tier_map:
+                continue
+            d = tier_map[tr]
+            wr = round(d["wins"] / d["trades"] * 100, 1) if d["trades"] else 0.0
+            sign = "+" if d["pnl"] >= 0 else "-"
+            print("  %-14s %7d %4d %4d %5.1f%%  %s$%.2f" % (
+                tr, d["trades"], d["wins"], d["losses"], wr, sign, abs(d["pnl"])
             ))
 
     # ── Missed Orders Detailed Breakdown ──────────────────────────────────────

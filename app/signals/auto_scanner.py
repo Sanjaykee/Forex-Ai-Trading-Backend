@@ -590,7 +590,7 @@ def _build_signal_data(user, r: dict, entry_ref: float, sl: float, tp: float,
         "user_id":          user.id,
         "symbol":           r["symbol"],
         "direction":        r["direction"],
-        "strategy":         "Variant C [M15->M5->M3]",
+        "strategy":         "Variant C [U6 Sniper]" if r.get("is_sniper") else "Variant C [U1 Standard]",
         "entry_price":      entry_ref,
         "stop_loss":        sl,
         "take_profit":      tp,
@@ -688,15 +688,16 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
         risk_usd    = risk_usd,
         open_time   = _dt.utcnow(),
         result      = "PENDING",
-        strategy    = "Variant C",
+        strategy    = "Variant C [U6 Sniper]" if r.get("is_sniper") else "Variant C [U1 Standard]",
         actual_rr   = float(rr_ratio),
     )
     db.add(trade)
     db.commit()
     db.refresh(trade)
 
-    logger.info("[VariantC] %s %s LIMIT order submitting lot=%.4f entry=%s SL=%s TP=%s",
-                symbol, direction, lot, entry_ref, sl, tp)
+    logger.info("[VariantC] %s %s [%s %.1fx risk=$%.2f] LIMIT order submitting lot=%.4f entry=%s SL=%s TP=%s",
+                symbol, direction, r.get("strategy_tier", "U1_STANDARD"),
+                float(r.get("risk_multiplier") or 1.0), risk_usd, lot, entry_ref, sl, tp)
 
     result = _place_order_with_retry(
         symbol, direction, lot, entry_ref, sl, tp,
@@ -778,9 +779,12 @@ def _send_telegram(user, r: dict, entry_ref: float, sl: float, tp: float,
     norm_score = round(raw_score / 14.0 * 100, 2)
     reward_usd = round(risk_usd * rr_ratio, 2)
     dir_label  = "BUY" if r["direction"] == "BUY" else "SELL"
+    tier_label = "U6 SNIPER (High WR)" if r.get("is_sniper") else "U1 STANDARD"
+    risk_mult  = float(r.get("risk_multiplier") or 1.0)
     msg = (
         "*VARIANT C AUTO-EXECUTED*\n\n"
         "*Pair:* %s\n"
+        "*Tier:* %s (%.1fx Risk)\n"
         "*Direction:* %s\n"
         "*M3 Ref:* `%s` | *SL:* `%s` | *TP:* `%s`\n"
         "*Risk:* $%.2f -> *Reward:* $%.2f (1:%.2f RR)\n"
@@ -788,7 +792,7 @@ def _send_telegram(user, r: dict, entry_ref: float, sl: float, tp: float,
         "*Session:* %s\n\n"
         "%s\n%s"
     ) % (
-        r["symbol"], dir_label,
+        r["symbol"], tier_label, risk_mult, dir_label,
         entry_ref, sl, tp,
         risk_usd, reward_usd, rr_ratio,
         lot, raw_score, norm_score,
@@ -1090,9 +1094,11 @@ async def auto_scan_loop():
                             # Using raw entry matches backtest fill price exactly.
                             effective_entry   = entry_ref
                             fixed_spread_pips = SPREAD_PIPS.get(symbol.upper(), 1.5)
+                            risk_mult         = float(r.get("risk_multiplier") or 1.0)
+                            trade_risk_usd    = round(risk_usd * risk_mult, 2)
 
                             if exec_mode == "auto":
-                                lot = _calculate_lot(risk_usd, effective_entry, sl, symbol, user)
+                                lot = _calculate_lot(trade_risk_usd, effective_entry, sl, symbol, user)
 
                                 # 1-pip JPY buffer only — minimal broker min-distance guard
                                 sl_with_slip = _apply_slippage_buffer(symbol, direction, sl)
@@ -1130,23 +1136,25 @@ async def auto_scan_loop():
                                               r.get("session", ""), raw_score)
                                     if PAPER_MODE:
                                         logger.info(
-                                            "[PAPER] %s %s score=%d/14 eff_entry=%.5f — PAPER_MODE",
-                                            symbol, direction, raw_score, effective_entry,
+                                            "[PAPER] %s %s [%s %.1fx risk=$%.2f] score=%d/14 eff_entry=%.5f — PAPER_MODE",
+                                            symbol, direction, r.get("strategy_tier", "U1_STANDARD"),
+                                            risk_mult, trade_risk_usd, raw_score, effective_entry,
                                         )
                                         _log_paper_signal(
                                             db, user.id, r, effective_entry, sl_with_slip, tp,
-                                            lot, risk_usd, fixed_spread_pips,
+                                            lot, trade_risk_usd, fixed_spread_pips,
                                         )
                                     else:
                                         logger.info(
-                                            "[VariantC] %s %s MARKET order score=%d/14 "
+                                            "[VariantC] %s %s [%s %.1fx risk=$%.2f] MARKET order score=%d/14 "
                                             "entry=%.5f eff=%.5f spread=%.1fpips",
-                                            symbol, direction, raw_score,
+                                            symbol, direction, r.get("strategy_tier", "U1_STANDARD"),
+                                            risk_mult, trade_risk_usd, raw_score,
                                             entry_ref, effective_entry, fixed_spread_pips,
                                         )
                                         _handle_auto_execute(
                                             db, user, r, effective_entry, sl_with_slip, tp,
-                                            lot, risk_usd, rr_ratio, fixed_spread_pips,
+                                            lot, trade_risk_usd, rr_ratio, fixed_spread_pips,
                                         )
                                     _record_api_success()
                                 except Exception as api_err:
@@ -1159,7 +1167,7 @@ async def auto_scan_loop():
 
                             else:
                                 try:
-                                    lot = _calculate_lot(risk_usd, entry_ref, sl, symbol, user)
+                                    lot = _calculate_lot(trade_risk_usd, entry_ref, sl, symbol, user)
                                     if lot is None:
                                         logger.warning(
                                             "[VariantC] %s MANUAL signal lot=0 — size manually.",
@@ -1171,7 +1179,7 @@ async def auto_scan_loop():
                                               sl, tp, lot,
                                               r.get("session", ""), raw_score)
                                     _handle_manual(db, user, r, entry_ref, sl, tp,
-                                                   lot, risk_usd, rr_ratio, fixed_spread_pips)
+                                                   lot, trade_risk_usd, rr_ratio, fixed_spread_pips)
                                     _record_api_success()
                                 except Exception as api_err:
                                     _record_api_failure("manual_signal/%s" % symbol, api_err)

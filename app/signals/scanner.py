@@ -52,8 +52,9 @@ CACHE_TAIL_FETCH = 6
 
 logger = logging.getLogger(__name__)
 
-PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD",
-         "NZDUSD", "USDCAD", "EURJPY", "GBPJPY"]
+# Option B active pairs (7 pairs — excludes AUDUSD & GBPJPY due to negative/low WR)
+PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF",
+         "NZDUSD", "USDCAD", "EURJPY"]
 
 HTF_MAP = {"M3": "M15", "M5": "H1", "M15": "H4"}
 
@@ -498,6 +499,8 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
     # M5 500 candles, M3 400 candles — enough swing history to match backtest depth
     df15   = _strip_forming(_load_live(symbol, "H1", count=500), "H1")
     df_m15 = _strip_forming(_load_live(symbol, "M15", count=200), "M15")
+    df_h4  = _strip_forming(_load_live(symbol, "H4", count=200), "H4")
+    df_d1  = _strip_forming(_load_live(symbol, "D1", count=100), "D1")
     df5    = _strip_forming(_load_live(symbol, "M5", count=500), "M5")
 
     if df15.empty or df5.empty:
@@ -538,6 +541,8 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
         symbol=symbol, disp_threshold=disp_threshold,
         min_score=min_score, min_rr=min_rr,
         df_m15=df_m15,
+        df_h4=df_h4,
+        df_d1=df_d1,
     )
 
     if not setup or not setup.get("valid"):
@@ -674,6 +679,9 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
         "h4_trend":        setup["m15_bias"],
         "h1_trend":        setup["m15_location"],
         "strategy":        "MTF SMC A+ Strategy",
+        "strategy_tier":   setup.get("strategy_tier", "U1_STANDARD"),
+        "is_sniper":       bool(setup.get("is_sniper", False)),
+        "risk_multiplier": float(setup.get("risk_multiplier", 1.0)),
         "pattern_name":    "A+ MTF SMC Setup",
         "timeframe":       "M15->M5->M3",
         "pattern":         "A_PLUS_SMC",
@@ -753,6 +761,8 @@ def scan_pair_all_m5_candles(
     """
     df15     = _strip_forming(_load_live(symbol, "H1", count=500), "H1")
     df_m15   = _strip_forming(_load_live(symbol, "M15", count=200), "M15")
+    df_h4    = _strip_forming(_load_live(symbol, "H4", count=200), "H4")
+    df_d1    = _strip_forming(_load_live(symbol, "D1", count=100), "D1")
     df5_full = _strip_forming(_load_live(symbol, "M5", count=500), "M5")
 
     if df15.empty or df5_full.empty:
@@ -789,6 +799,8 @@ def scan_pair_all_m5_candles(
             symbol=symbol, disp_threshold=disp_threshold,
             min_score=min_score, min_rr=min_rr,
             df_m15=df_m15,
+            df_h4=df_h4,
+            df_d1=df_d1,
         )
 
         if not setup or not setup.get("valid"):
@@ -881,6 +893,9 @@ def scan_pair_all_m5_candles(
             "h4_trend":         setup["m15_bias"],
             "h1_trend":         setup["m15_location"],
             "strategy":         "MTF SMC A+ Strategy",
+            "strategy_tier":    setup.get("strategy_tier", "U1_STANDARD"),
+            "is_sniper":        bool(setup.get("is_sniper", False)),
+            "risk_multiplier":  float(setup.get("risk_multiplier", 1.0)),
             "pattern_name":     "A+ MTF SMC Setup",
             "timeframe":        "M15->M5->M3",
             "pattern":          "A_PLUS_SMC",

@@ -24,12 +24,19 @@ Strict Principles:
 from typing import Optional, Dict, Any, List, Tuple
 from datetime import datetime, timedelta, timezone
 import logging
+import os
 import pandas as pd
 import numpy as np
 
 from app.analysis.smc.fvg import detect_fvg
 
 logger = logging.getLogger(__name__)
+
+# ── Option B: U1 (H4 Alignment) + U6 (Top-4 Sniper Tier) Configuration ───────
+SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURJPY"}
+JUDAS_OPEN_HOURS_UTC = {0, 7, 8, 12}
+SNIPER_D1_ADX_MIN = 20.0
+SNIPER_RISK_MULTIPLIER = float(os.environ.get("SNIPER_RISK_MULTIPLIER", "2.0"))
 
 # ── Session & Killzone Configurations (UTC) ──────────────────────────────────
 ALLOWED_SESSIONS = {
@@ -1068,6 +1075,115 @@ def evaluate_asian_range_fade(
     return {**empty, "reason": "no_asian_range_fade_setup"}
 
 
+# ── Step 11c: U1 (H4 Alignment Gate) & U6 (Sniper Tier Classifier) ───────────
+
+def check_h4_alignment(
+    df_h4: Optional[pd.DataFrame],
+    t_m5: pd.Timestamp,
+    current_close: float,
+    trade_dir: str,
+) -> Tuple[bool, str]:
+    """
+    U1 Base Strategy Gate — Zero-Lookahead H4 Trend Alignment.
+    Uses strictly closed H4 candles (open_time <= t_m5 - 4h) to compute EMA20 & EMA50,
+    and checks alignment via either:
+      1. Last closed H4 close vs closed H4 EMA20 & EMA50, OR
+      2. Current closed M5 close vs 1-step live-updated H4 EMA20 & EMA50.
+    If df_h4 is not provided or has insufficient warmup (<20 closed bars), fails open
+    so synthetic/partial unit tests remain backward compatible.
+    """
+    if df_h4 is None or df_h4.empty:
+        return True, "h4_not_provided"
+
+    t_cutoff = pd.to_datetime(t_m5) - timedelta(hours=4)
+    closed_h4 = df_h4[df_h4["time"] <= t_cutoff]
+    if len(closed_h4) < 20:
+        return True, "h4_insufficient_data"
+
+    closes = closed_h4["close"].tail(250).astype(float)
+    e20 = float(closes.ewm(span=20, adjust=False).mean().iloc[-1])
+    e50 = float(closes.ewm(span=50, adjust=False).mean().iloc[-1])
+    c4 = float(closes.iloc[-1])
+
+    e20_live = (2.0 / 21.0) * current_close + (19.0 / 21.0) * e20
+    e50_live = (2.0 / 51.0) * current_close + (49.0 / 51.0) * e50
+
+    if trade_dir == "BUY":
+        ok_bar = (c4 > e20) and (c4 > e50)
+        ok_live = (current_close > e20_live) and (current_close > e50_live)
+        if ok_bar or ok_live:
+            return True, "h4_aligned_bull"
+        return False, f"h4_counter_bull (H4={c4:.5f}, live={current_close:.5f}, EMA20={e20:.5f}, EMA50={e50:.5f})"
+
+    ok_bar = (c4 < e20) and (c4 < e50)
+    ok_live = (current_close < e20_live) and (current_close < e50_live)
+    if ok_bar or ok_live:
+        return True, "h4_aligned_bear"
+    return False, f"h4_counter_bear (H4={c4:.5f}, live={current_close:.5f}, EMA20={e20:.5f}, EMA50={e50:.5f})"
+
+
+def compute_closed_d1_adx(df_d1: Optional[pd.DataFrame], t_ref: pd.Timestamp) -> Optional[float]:
+    """Return Wilder ADX(14) on strictly closed D1 bars prior to t_ref's calendar date."""
+    if df_d1 is None or df_d1.empty:
+        return None
+    ref_date = pd.to_datetime(t_ref).date()
+    closed_d1 = df_d1[df_d1["time"].dt.date < ref_date]
+    if len(closed_d1) < 28:
+        return None
+
+    d = closed_d1.tail(150)
+    h = d["high"].astype(float)
+    l = d["low"].astype(float)
+    c = d["close"].astype(float)
+    up = h.diff()
+    dn = -l.diff()
+    pdm = np.where((up > dn) & (up > 0), up, 0.0)
+    ndm = np.where((dn > up) & (dn > 0), dn, 0.0)
+    tr = pd.concat([h - l, (h - c.shift(1)).abs(), (l - c.shift(1)).abs()], axis=1).max(axis=1)
+    atr14 = tr.ewm(alpha=1.0 / 14.0, adjust=False).mean().replace(0, np.nan)
+    pdi = 100.0 * pd.Series(pdm, index=d.index).ewm(alpha=1.0 / 14.0, adjust=False).mean() / atr14
+    ndi = 100.0 * pd.Series(ndm, index=d.index).ewm(alpha=1.0 / 14.0, adjust=False).mean() / atr14
+    dx = 100.0 * (pdi - ndi).abs() / (pdi + ndi).replace(0, np.nan)
+    adx14 = dx.ewm(alpha=1.0 / 14.0, adjust=False).mean().iloc[-1]
+    return float(adx14) if pd.notna(adx14) else None
+
+
+def classify_u6_sniper_tier(
+    symbol: str,
+    setup: dict,
+    df_d1: Optional[pd.DataFrame],
+    t_m5: pd.Timestamp,
+) -> Tuple[bool, float, str]:
+    """
+    U6 Sniper Tier Classifier (high-win-rate A++ tier):
+      1. Pair in SNIPER_PAIRS (EURUSD, GBPUSD, USDCHF, EURJPY)
+      2. Closed D1 ADX(14) >= 20.0 (when df_d1 is provided)
+      3. Pure MTF SMC setup (excludes Asian Range Fade)
+      4. True Discount/Premium (excludes EQUILIBRIUM)
+      5. Institutional Macro / EQH / EQL liquidity sweep (excludes Major M5 Swing)
+      6. Outside Judas open stop-run hours (00, 07, 08, 12 UTC)
+    Returns (is_sniper, risk_multiplier, tier_name).
+    """
+    if symbol.upper() not in SNIPER_PAIRS:
+        return False, 1.0, "U1_STANDARD"
+    if "Asian Range Fade" in str(setup.get("setup_class", "")):
+        return False, 1.0, "U1_STANDARD"
+    if str(setup.get("m15_location", "")).upper() == "EQUILIBRIUM":
+        return False, 1.0, "U1_STANDARD"
+    if "Major M5 Swing" in str(setup.get("liquidity_type", "")):
+        return False, 1.0, "U1_STANDARD"
+
+    entry_hr = pd.Timestamp(setup.get("entry_time") or t_m5).hour
+    if entry_hr in JUDAS_OPEN_HOURS_UTC:
+        return False, 1.0, "U1_STANDARD"
+
+    d1_adx = compute_closed_d1_adx(df_d1, t_m5)
+    if d1_adx is None or d1_adx < SNIPER_D1_ADX_MIN:
+        return False, 1.0, "U1_STANDARD"
+
+    return True, SNIPER_RISK_MULTIPLIER, "U6_SNIPER"
+
+
 # ── Step 12: Unified Strategy Evaluation Function (Backtest & Live) ───────────
 
 def evaluate_mtf_smc_setup(
@@ -1080,6 +1196,8 @@ def evaluate_mtf_smc_setup(
     min_rr: float = 3.0,
     allowed_sessions: Optional[List[str]] = None,
     df_m15: Optional[pd.DataFrame] = None,
+    df_h4: Optional[pd.DataFrame] = None,
+    df_d1: Optional[pd.DataFrame] = None,
 ) -> dict:
     """
     Unified signal-generation function used by BOTH live scanner and backtest engine.
@@ -1091,6 +1209,7 @@ def evaluate_mtf_smc_setup(
 
     current_candle_m5 = df5.iloc[-1]
     t_m5 = current_candle_m5["time"]
+    current_close = float(current_candle_m5["close"])
 
     # 1. Session Filter
     is_sess, sess_name = validate_session(t_m5, allowed_sessions)
@@ -1101,6 +1220,12 @@ def evaluate_mtf_smc_setup(
     if sess_name == "Asian":
         asian_fade = evaluate_asian_range_fade(df15, df5, symbol, t_m5)
         if asian_fade["valid"]:
+            h4_ok, h4_reason = check_h4_alignment(df_h4, t_m5, current_close, asian_fade["direction"])
+            if not h4_ok:
+                return {**empty, "reason": f"h4_counter_trend ({h4_reason})"}
+            asian_fade["strategy_tier"] = "U1_STANDARD"
+            asian_fade["is_sniper"] = False
+            asian_fade["risk_multiplier"] = 1.0
             return asian_fade
 
     # 2. M15 Trend Direction Bias (Macro H1 Bias)
@@ -1111,6 +1236,11 @@ def evaluate_mtf_smc_setup(
         return {**empty, "reason": "m15_ranging"}
 
     trade_dir = "BUY" if m15_bias == "BULLISH" else "SELL"
+
+    # 2a. U1 Base Strategy Gate: Zero-Lookahead H4 Alignment
+    h4_ok, h4_reason = check_h4_alignment(df_h4, t_m5, current_close, trade_dir)
+    if not h4_ok:
+        return {**empty, "reason": f"h4_counter_trend ({h4_reason})"}
 
     # 3. External Liquidity Sweep (Evaluated before M15 alignment to check for Macro Sweeps)
     sess_levels = get_session_levels(df5, t_m5)
@@ -1255,7 +1385,7 @@ def evaluate_mtf_smc_setup(
 
     setup_class = "A+ TRADE" if score >= 12 else "A TRADE"
 
-    return {
+    setup_out = {
         "valid": True,
         "symbol": symbol,
         "direction": trade_dir,
@@ -1277,6 +1407,11 @@ def evaluate_mtf_smc_setup(
         "m3_trigger": m3_info["trigger"],
         "disp_ratio": disp_info.get("ratio", 1.0),
     }
+    is_sniper, risk_mult, tier_name = classify_u6_sniper_tier(symbol, setup_out, df_d1, t_m5)
+    setup_out["strategy_tier"] = tier_name
+    setup_out["is_sniper"] = is_sniper
+    setup_out["risk_multiplier"] = risk_mult
+    return setup_out
 
 
 # ── Step 13: Full Strategy Backtest Engine ───────────────────────────────────
@@ -1298,6 +1433,8 @@ def run_mtf_smc_backtest(
     max_daily_loss_r: float = 2.0,
     max_consec_losses: int = 2,
     df_m15: Optional[pd.DataFrame] = None,
+    df_h4: Optional[pd.DataFrame] = None,
+    df_d1: Optional[pd.DataFrame] = None,
 ) -> dict:
     """
     Run complete Multi-Timeframe SMC A+ Strategy Backtest.
@@ -1319,6 +1456,10 @@ def run_mtf_smc_backtest(
     df15 = df15.sort_values("time").reset_index(drop=True)
     df5  = df5.sort_values("time").reset_index(drop=True)
     df3  = df3.sort_values("time").reset_index(drop=True)
+    if df_h4 is not None and not df_h4.empty:
+        df_h4 = df_h4.sort_values("time").reset_index(drop=True)
+    if df_d1 is not None and not df_d1.empty:
+        df_d1 = df_d1.sort_values("time").reset_index(drop=True)
 
     if start_date and end_date:
         # Use date-level comparison to include all candles on end_date
@@ -1340,6 +1481,7 @@ def run_mtf_smc_backtest(
     rejections = {
         "outside_session": 0,
         "m15_ranging": 0,
+        "h4_counter_trend": 0,
         "poor_location": 0,
         "no_external_liquidity_sweep": 0,
         "weak_displacement": 0,
@@ -1394,6 +1536,8 @@ def run_mtf_smc_backtest(
             min_rr=min_rr,
             allowed_sessions=allowed_sessions,
             df_m15=df_m15,
+            df_h4=df_h4,
+            df_d1=df_d1,
         )
 
         if not setup["valid"]:
@@ -1574,6 +1718,9 @@ def run_mtf_smc_backtest(
             "rr_val":         final_rr,
             "score":          setup["score"],
             "setup_class":    setup["setup_class"],
+            "strategy_tier":  setup.get("strategy_tier", "U1_STANDARD"),
+            "is_sniper":      bool(setup.get("is_sniper", False)),
+            "risk_multiplier": float(setup.get("risk_multiplier", 1.0)),
             "session":        setup["session"],
             "m15_bias":       setup["m15_bias"],
             "m15_location":   setup["m15_location"],
