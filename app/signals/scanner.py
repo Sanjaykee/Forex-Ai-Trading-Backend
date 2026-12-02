@@ -52,9 +52,9 @@ CACHE_TAIL_FETCH = 6
 
 logger = logging.getLogger(__name__)
 
-# Option B active pairs (7 pairs — excludes AUDUSD & GBPJPY due to negative/low WR)
+# Option B active pairs (8 clean pairs — includes EURGBP; excludes AUDUSD, GBPJPY, AUDJPY, CADJPY)
 PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF",
-         "NZDUSD", "USDCAD", "EURJPY"]
+         "NZDUSD", "USDCAD", "EURJPY", "EURGBP"]
 
 HTF_MAP = {"M3": "M15", "M5": "H1", "M15": "H4"}
 
