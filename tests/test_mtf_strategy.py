@@ -386,6 +386,8 @@ def test_classify_u6_sniper_tier_criteria():
 def test_option_b_excludes_audusd_and_gbpjpy():
     from app.signals.scanner import PAIRS as SCANNER_PAIRS
     from app.mt5.source_router import PAIRS as ROUTER_PAIRS
-    assert len(SCANNER_PAIRS) == 7
-    assert "AUDUSD" not in SCANNER_PAIRS and "GBPJPY" not in SCANNER_PAIRS
+    assert len(SCANNER_PAIRS) == 8
+    for excluded in ("AUDUSD", "GBPJPY", "AUDJPY", "CADJPY"):
+        assert excluded not in SCANNER_PAIRS
+    assert "EURGBP" in SCANNER_PAIRS
     assert SCANNER_PAIRS == ROUTER_PAIRS
