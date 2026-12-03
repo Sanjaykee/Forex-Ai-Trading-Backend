@@ -142,3 +142,152 @@ def upsert_setting(db: Session, user_id: int, key: str, value: str):
         db.add(s)
     db.commit()
     return s
+
+
+# --- Scalable Strategy Models ---
+# Add any new model/tier here in the future; rows are auto-seeded per user
+# with zero database schema migrations needed.
+DEFAULT_STRATEGY_MODELS = [
+    {
+        "model_code": "U6_SNIPER",
+        "display_name": "U6 Sniper",
+        "description": "High-WR A++ Tier (Top 5 pairs, Pure SMC, No Judas open, D1 ADX >= 20)",
+        "is_enabled": True,
+        "risk_usd": 1.0,
+        "sort_order": 1,
+    },
+    {
+        "model_code": "U1_STANDARD",
+        "display_name": "U1 Standard",
+        "description": "Base H4-aligned setups across all 8 pairs (incl. Asian Fade & Judas hours)",
+        "is_enabled": True,
+        "risk_usd": 1.0,
+        "sort_order": 2,
+    },
+]
+
+
+def ensure_user_strategy_models(db: Session, user_id: int):
+    """Ensure every registered default strategy model exists as a row for the user."""
+    existing_rows = db.query(models.UserStrategyModel).filter(
+        models.UserStrategyModel.user_id == user_id
+    ).all()
+    existing_codes = {row.model_code for row in existing_rows}
+
+    base_risk_raw = get_setting(db, user_id, "max_risk_usd")
+    try:
+        base_risk = max(0.1, float(base_risk_raw)) if base_risk_raw else 1.0
+    except (ValueError, TypeError):
+        base_risk = 1.0
+
+    added = False
+    for meta in DEFAULT_STRATEGY_MODELS:
+        if meta["model_code"] not in existing_codes:
+            db.add(models.UserStrategyModel(
+                user_id=user_id,
+                model_code=meta["model_code"],
+                display_name=meta["display_name"],
+                description=meta["description"],
+                is_enabled=meta["is_enabled"],
+                risk_usd=round(base_risk, 2) if base_risk_raw else meta["risk_usd"],
+                sort_order=meta["sort_order"],
+            ))
+            added = True
+    if added:
+        db.commit()
+
+
+def get_user_strategy_models(db: Session, user_id: int):
+    """Return ordered list of UserStrategyModel rows for a user."""
+    ensure_user_strategy_models(db, user_id)
+    return db.query(models.UserStrategyModel).filter(
+        models.UserStrategyModel.user_id == user_id
+    ).order_by(
+        models.UserStrategyModel.sort_order.asc(),
+        models.UserStrategyModel.id.asc(),
+    ).all()
+
+
+def upsert_user_strategy_models(db: Session, user_id: int, items: list):
+    """Bulk create/update per-model enable flags and dollar risk for a user."""
+    ensure_user_strategy_models(db, user_id)
+    existing = {
+        row.model_code: row
+        for row in db.query(models.UserStrategyModel).filter(
+            models.UserStrategyModel.user_id == user_id
+        ).all()
+    }
+    defaults_by_code = {m["model_code"]: m for m in DEFAULT_STRATEGY_MODELS}
+
+    for idx, item in enumerate(items, start=1):
+        code = str(item.get("model_code", "")).strip().upper()
+        if not code:
+            continue
+        is_enabled = bool(item.get("is_enabled", True))
+        try:
+            risk_usd = round(max(0.0, float(item.get("risk_usd", 1.0))), 2)
+        except (ValueError, TypeError):
+            risk_usd = 1.0
+        rr_override = item.get("rr_ratio")
+        max_trades_override = item.get("max_trades_day")
+
+        row = existing.get(code)
+        meta = defaults_by_code.get(code, {})
+        if row:
+            row.is_enabled = is_enabled
+            row.risk_usd = risk_usd
+            if item.get("display_name"):
+                row.display_name = str(item["display_name"])
+            if item.get("description") is not None:
+                row.description = str(item["description"])
+            if "rr_ratio" in item:
+                row.rr_ratio = float(rr_override) if rr_override is not None else None
+            if "max_trades_day" in item:
+                row.max_trades_day = int(max_trades_override) if max_trades_override is not None else None
+        else:
+            db.add(models.UserStrategyModel(
+                user_id=user_id,
+                model_code=code,
+                display_name=str(item.get("display_name") or meta.get("display_name") or code),
+                description=str(item.get("description") or meta.get("description") or ""),
+                is_enabled=is_enabled,
+                risk_usd=risk_usd,
+                rr_ratio=float(rr_override) if rr_override is not None else None,
+                max_trades_day=int(max_trades_override) if max_trades_override is not None else None,
+                sort_order=int(meta.get("sort_order") or (len(existing) + idx)),
+            ))
+    db.commit()
+    return get_user_strategy_models(db, user_id)
+
+
+def resolve_model_execution_policy(
+    db: Session,
+    user_id: int,
+    model_code: str,
+    fallback_risk_usd: float = 1.0,
+    fallback_rr: float = 3.0,
+) -> dict:
+    """
+    Resolve whether a signal model is enabled for the user and its exact $ risk.
+    Single source of truth for auto_scanner, manual scan, and Telegram alerts.
+    """
+    code = (model_code or "U1_STANDARD").strip().upper()
+    rows = get_user_strategy_models(db, user_id)
+    row = next((r for r in rows if r.model_code.upper() == code), None)
+    if row is None:
+        return {
+            "model_code": code,
+            "display_name": code,
+            "is_enabled": True,
+            "risk_usd": float(fallback_risk_usd),
+            "rr_ratio": float(fallback_rr),
+            "max_trades_day": None,
+        }
+    return {
+        "model_code": row.model_code,
+        "display_name": row.display_name,
+        "is_enabled": bool(row.is_enabled),
+        "risk_usd": float(row.risk_usd if row.risk_usd is not None else fallback_risk_usd),
+        "rr_ratio": float(row.rr_ratio) if row.rr_ratio is not None else float(fallback_rr),
+        "max_trades_day": row.max_trades_day,
+    }

@@ -24,6 +24,7 @@ END_DATE   = sys.argv[2] if len(sys.argv) > 2 else START_DATE
 MIN_SCORE  = 11
 MIN_RR     = 3.0
 RISK_USD   = 1.0
+MODEL_POLICIES: dict = {}
 SYM_INFO   = {"volume_min": 0.01, "volume_step": 0.01, "volume_max": 100.0}
 
 # ── Default risk limits (used when no user settings found in DB) ──────────────
@@ -58,6 +59,7 @@ def _load_user_risk_settings(target_email: str = "sanjaykee79@gmail.com") -> tup
                 user_obj = db.query(User).order_by(User.id.desc()).first()
 
         user_email = user_obj.email if user_obj else "default"
+        model_policies = {}
         if user_obj:
             target_uid = user_obj.id
             raw_trades = crud.get_setting(db, target_uid, "max_trades_day")
@@ -69,14 +71,21 @@ def _load_user_risk_settings(target_email: str = "sanjaykee79@gmail.com") -> tup
             max_losses = int(raw_losses) if raw_losses else DEFAULT_MAX_LOSSES_DAY
             risk_usd   = float(raw_risk) if raw_risk else 1.0
             rr_ratio   = float(raw_rr) if raw_rr else 3.0
+            for m in crud.get_user_strategy_models(db, target_uid):
+                model_policies[m.model_code.upper()] = {
+                    "model_code":   m.model_code.upper(),
+                    "display_name": m.display_name,
+                    "is_enabled":   bool(m.is_enabled),
+                    "risk_usd":     float(m.risk_usd),
+                }
         else:
             max_trades, max_losses = DEFAULT_MAX_TRADES_DAY, DEFAULT_MAX_LOSSES_DAY
             risk_usd, rr_ratio = 1.0, 3.0
 
         db.close()
-        return max_trades, max_losses, DEFAULT_MAX_CONSEC_LOSS, risk_usd, rr_ratio, user_email
+        return max_trades, max_losses, DEFAULT_MAX_CONSEC_LOSS, risk_usd, rr_ratio, user_email, model_policies
     except Exception as e:
-        return DEFAULT_MAX_TRADES_DAY, DEFAULT_MAX_LOSSES_DAY, DEFAULT_MAX_CONSEC_LOSS, 1.0, 3.0, f"error: {e}"
+        return DEFAULT_MAX_TRADES_DAY, DEFAULT_MAX_LOSSES_DAY, DEFAULT_MAX_CONSEC_LOSS, 1.0, 3.0, f"error: {e}", {}
 
 
 from app.mt5.source_router import get_candles_range_fetcher
@@ -137,8 +146,13 @@ def trade_financials(t):
     sl_pips   = round(sl_dist / pip_size, 1)
     tp_pips   = round(tp_dist / pip_size, 1)
 
-    risk_mult = float(t.get("risk_multiplier", 1.0))
-    scaled_risk = RISK_USD * risk_mult
+    model_code = str(t.get("strategy_tier", "U1_STANDARD")).upper()
+    if model_code in MODEL_POLICIES:
+        scaled_risk = float(MODEL_POLICIES[model_code]["risk_usd"])
+        risk_mult   = round(scaled_risk / max(RISK_USD, 0.01), 2)
+    else:
+        risk_mult   = float(t.get("risk_multiplier", 1.0))
+        scaled_risk = RISK_USD * risk_mult
 
     if t.get("lot") and float(t["lot"]) > 0:
         lot = float(t["lot"])
@@ -165,13 +179,14 @@ def trade_financials(t):
         "spread_cost_usd": spread_cost_usd,
         "spread_adj_pnl":  round(pnl - spread_cost_usd, 2),
         "risk_multiplier": risk_mult,
+        "target_risk":     round(scaled_risk, 2),
     }
 
 
 def print_trade(idx, t, fin):
     result  = t["result"]
     tag     = "[WIN] " if result == "WIN" else "[LOSS]"
-    tier    = "U6 SNIPER %.1fx" % fin["risk_multiplier"] if t.get("is_sniper") else "U1 STD %.1fx" % fin["risk_multiplier"]
+    tier    = "U6 SNIPER ($%.2f)" % fin["target_risk"] if t.get("is_sniper") else "U1 STD ($%.2f)" % fin["target_risk"]
     pnl_str = "+$%.2f" % fin["pnl"] if fin["pnl"] >= 0 else "-$%.2f" % abs(fin["pnl"])
 
     print("")
@@ -188,7 +203,7 @@ def print_trade(idx, t, fin):
 
 
 def run():
-    global RISK_USD, MIN_RR
+    global RISK_USD, MIN_RR, MODEL_POLICIES
     all_trades   = []
     all_missed   = []
     pair_results = []
@@ -198,15 +213,21 @@ def run():
     using_log    = False
     source_label = "mt5"
 
-    max_trades_day, max_losses_day, max_consec_loss, db_risk_usd, db_rr, user_email = _load_user_risk_settings()
+    max_trades_day, max_losses_day, max_consec_loss, db_risk_usd, db_rr, user_email, MODEL_POLICIES = _load_user_risk_settings()
     RISK_USD = db_risk_usd
     MIN_RR   = db_rr
 
     print("=" * 65)
     print("  VARIANT C BACKTEST  %s to %s" % (START_DATE, END_DATE))
     print("  Strategy : MTF SMC A+  |  RR 1:%.1f  |  Score >= %d/14" % (MIN_RR, MIN_SCORE))
-    print("  Source   : %s  |  Risk/Trade: $%.2f  |  Lot step: 0.01" % (source_label, RISK_USD))
+    print("  Source   : %s  |  Fallback Risk: $%.2f  |  Lot step: 0.01" % (source_label, RISK_USD))
     print("  User Profile : %s (Settings Loaded from Database)" % user_email)
+    if MODEL_POLICIES:
+        m_summary = " | ".join(
+            "%s=%s ($%.2f)" % (code, "ON" if p["is_enabled"] else "OFF", p["risk_usd"])
+            for code, p in MODEL_POLICIES.items()
+        )
+        print("  Models       : %s" % m_summary)
     if using_log:
         print("  Signal log found — using exact live entry prices for %s" % START_DATE)
     print("=" * 65)
@@ -350,10 +371,16 @@ def run():
                 df_d1=df_d1,
             )
             trades = result["all_trades"]
-            total  = result["total_signals"]
-            wins   = result["wins"]
-            losses = result["losses"]
-            wr     = result["win_rate"]
+            if MODEL_POLICIES:
+                trades = [
+                    t for t in trades
+                    if MODEL_POLICIES.get(str(t.get("strategy_tier", "U1_STANDARD")).upper(), {"is_enabled": True, "risk_usd": RISK_USD})["is_enabled"]
+                    and MODEL_POLICIES.get(str(t.get("strategy_tier", "U1_STANDARD")).upper(), {"risk_usd": RISK_USD})["risk_usd"] > 0
+                ]
+            total  = len(trades)
+            wins   = sum(1 for t in trades if t["result"] == "WIN")
+            losses = total - wins
+            wr     = round(wins / total * 100, 1) if total else 0.0
             spread_adj_net_r = result.get("spread_adj_net_r", 0.0)
             missed = result.get("rejections", {}).get("limit_order_missed", 0)
             pair_missed_list = result.get("missed_trades", [])
@@ -483,7 +510,10 @@ def run():
         print("  %-14s %7s %4s %4s %6s %10s" % (
             "Tier", "Trades", "W", "L", "WR%", "Net P&L"))
         print("  " + "-" * 54)
-        for tr in ["U6_SNIPER", "U1_STANDARD"]:
+        ordered_tiers = [tr for tr in ["U6_SNIPER", "U1_STANDARD"] if tr in tier_map] + [
+            tr for tr in tier_map if tr not in ("U6_SNIPER", "U1_STANDARD")
+        ]
+        for tr in ordered_tiers:
             if tr not in tier_map:
                 continue
             d = tier_map[tr]

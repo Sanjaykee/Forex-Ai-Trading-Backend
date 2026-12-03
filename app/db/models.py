@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text
+from sqlalchemy import Column, Integer, String, Float, Boolean, DateTime, ForeignKey, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 from app.db.database import Base
@@ -26,6 +26,7 @@ class User(Base):
     subscriptions   = relationship("Subscription", back_populates="user")
     signals         = relationship("Signal", back_populates="user")
     trades          = relationship("Trade", back_populates="user")
+    strategy_models = relationship("UserStrategyModel", back_populates="user", cascade="all, delete-orphan")
 
 class Subscription(Base):
     __tablename__ = "subscriptions"
@@ -77,6 +78,7 @@ class Signal(Base):
     symbol          = Column(String, nullable=False)
     direction       = Column(String, nullable=False)
     strategy        = Column(String)
+    model_code      = Column(String, index=True)
     entry_price     = Column(Float)   # M3 trigger candle close — signal reference price
     stop_loss       = Column(Float)
     take_profit     = Column(Float)
@@ -117,6 +119,7 @@ class Trade(Base):
     result           = Column(String)
     actual_rr        = Column(Float)
     strategy         = Column(String)
+    model_code       = Column(String, index=True)
     is_live          = Column(Boolean, default=False)  # True = placed via live broker
     user             = relationship("User", back_populates="trades")
     signal           = relationship("Signal", back_populates="trade")
@@ -143,6 +146,33 @@ class Settings(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
     key     = Column(String, nullable=False)
     value   = Column(String)
+
+
+class UserStrategyModel(Base):
+    """
+    Normalized per-user strategy/tier configuration.
+    Supports any number of current (U1_STANDARD, U6_SNIPER) and future
+    strategy models without requiring schema migrations.
+    """
+    __tablename__ = "user_strategy_models"
+    __table_args__ = (
+        UniqueConstraint("user_id", "model_code", name="uq_user_strategy_model"),
+    )
+
+    id             = Column(Integer, primary_key=True, index=True)
+    user_id        = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    model_code     = Column(String, nullable=False, index=True)
+    display_name   = Column(String, nullable=False)
+    description    = Column(String)
+    is_enabled     = Column(Boolean, default=True, nullable=False)
+    risk_usd       = Column(Float, default=1.0, nullable=False)
+    rr_ratio       = Column(Float, nullable=True)       # Optional future per-model RR override
+    max_trades_day = Column(Integer, nullable=True)     # Optional future per-model trade cap
+    sort_order     = Column(Integer, default=0, nullable=False)
+    created_at     = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at     = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    user           = relationship("User", back_populates="strategy_models")
 
 
 # ── Dry-Run Forward-Test Tables ───────────────────────────────────────────────
@@ -255,6 +285,7 @@ class PaperTrade(Base):
     user_id     = Column(Integer, ForeignKey("users.id"), nullable=False)
     symbol      = Column(String, nullable=False, index=True)
     direction   = Column(String, nullable=False)
+    model_code  = Column(String, index=True)
     entry_price = Column(Float)
     stop_loss   = Column(Float)
     take_profit = Column(Float)

@@ -42,7 +42,10 @@ def sync_table_columns():
                     for col in table.columns:
                         if col.name not in existing:
                             col_type = col.type.compile(engine.dialect)
-                            conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {col.name} {col_type};"))
+                            if engine.dialect.name == "sqlite":
+                                conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN {col.name} {col_type};"))
+                            else:
+                                conn.execute(text(f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS {col.name} {col_type};"))
             conn.commit()
     except Exception:
         pass

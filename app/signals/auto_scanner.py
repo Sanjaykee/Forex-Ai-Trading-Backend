@@ -102,6 +102,7 @@ def _log_paper_signal(db, user_id: int, r: dict, entry: float, sl: float,
         user_id       = user_id,
         symbol        = pair,
         direction     = direction,
+        model_code    = r.get("strategy_tier", "U1_STANDARD"),
         entry_price   = entry,
         stop_loss     = sl,
         take_profit   = tp,
@@ -586,11 +587,14 @@ def _build_signal_data(user, r: dict, entry_ref: float, sl: float, tp: float,
                        status: str, spread_pips: float = None) -> dict:
     raw_score  = r.get("score", 0)
     norm_score = round(raw_score / 14.0 * 100, 2)
+    model_code = r.get("strategy_tier", "U1_STANDARD")
+    display_name = r.get("model_display_name") or ("U6 Sniper" if r.get("is_sniper") else "U1 Standard")
     return {
         "user_id":          user.id,
         "symbol":           r["symbol"],
         "direction":        r["direction"],
-        "strategy":         "Variant C [U6 Sniper]" if r.get("is_sniper") else "Variant C [U1 Standard]",
+        "strategy":         f"Variant C [{display_name}]",
+        "model_code":       model_code,
         "entry_price":      entry_ref,
         "stop_loss":        sl,
         "take_profit":      tp,
@@ -675,6 +679,9 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
                                risk_usd, rr_ratio, "auto_approved", spread_pips)
     )
 
+    model_code = r.get("strategy_tier", "U1_STANDARD")
+    display_name = r.get("model_display_name") or ("U6 Sniper" if r.get("is_sniper") else "U1 Standard")
+
     # Create a PENDING trade row so place_order() can locate and update it
     trade = models.Trade(
         user_id     = user.id,
@@ -688,16 +695,16 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
         risk_usd    = risk_usd,
         open_time   = _dt.utcnow(),
         result      = "PENDING",
-        strategy    = "Variant C [U6 Sniper]" if r.get("is_sniper") else "Variant C [U1 Standard]",
+        strategy    = f"Variant C [{display_name}]",
+        model_code  = model_code,
         actual_rr   = float(rr_ratio),
     )
     db.add(trade)
     db.commit()
     db.refresh(trade)
 
-    logger.info("[VariantC] %s %s [%s %.1fx risk=$%.2f] LIMIT order submitting lot=%.4f entry=%s SL=%s TP=%s",
-                symbol, direction, r.get("strategy_tier", "U1_STANDARD"),
-                float(r.get("risk_multiplier") or 1.0), risk_usd, lot, entry_ref, sl, tp)
+    logger.info("[VariantC] %s %s [%s risk=$%.2f] LIMIT order submitting lot=%.4f entry=%s SL=%s TP=%s",
+                symbol, direction, model_code, risk_usd, lot, entry_ref, sl, tp)
 
     result = _place_order_with_retry(
         symbol, direction, lot, entry_ref, sl, tp,
@@ -779,12 +786,11 @@ def _send_telegram(user, r: dict, entry_ref: float, sl: float, tp: float,
     norm_score = round(raw_score / 14.0 * 100, 2)
     reward_usd = round(risk_usd * rr_ratio, 2)
     dir_label  = "BUY" if r["direction"] == "BUY" else "SELL"
-    tier_label = "U6 SNIPER (High WR)" if r.get("is_sniper") else "U1 STANDARD"
-    risk_mult  = float(r.get("risk_multiplier") or 1.0)
+    tier_label = r.get("model_display_name") or ("U6 SNIPER (High WR)" if r.get("is_sniper") else "U1 STANDARD")
     msg = (
         "*VARIANT C AUTO-EXECUTED*\n\n"
         "*Pair:* %s\n"
-        "*Tier:* %s (%.1fx Risk)\n"
+        "*Tier:* %s ($%.2f Risk)\n"
         "*Direction:* %s\n"
         "*M3 Ref:* `%s` | *SL:* `%s` | *TP:* `%s`\n"
         "*Risk:* $%.2f -> *Reward:* $%.2f (1:%.2f RR)\n"
@@ -792,7 +798,7 @@ def _send_telegram(user, r: dict, entry_ref: float, sl: float, tp: float,
         "*Session:* %s\n\n"
         "%s\n%s"
     ) % (
-        r["symbol"], tier_label, risk_mult, dir_label,
+        r["symbol"], tier_label, risk_usd, dir_label,
         entry_ref, sl, tp,
         risk_usd, reward_usd, rr_ratio,
         lot, raw_score, norm_score,
@@ -1006,10 +1012,34 @@ async def auto_scan_loop():
                     rr_setting = float(crud.get_setting(db, user.id, "rr_ratio") or 3.0)
                     exec_mode  = crud.get_setting(db, user.id, "execution_mode") or "manual"
 
-                    for r in pair_signals:
+                    for r_raw in pair_signals:
+                        model_code = r_raw.get("strategy_tier", "U1_STANDARD")
+                        policy = crud.resolve_model_execution_policy(
+                            db, user.id, model_code,
+                            fallback_risk_usd=risk_usd,
+                            fallback_rr=rr_setting,
+                        )
+                        if not policy["is_enabled"]:
+                            logger.info(
+                                "[VariantC] %s skipped - model %s is disabled in user %d settings",
+                                symbol, model_code, user.id,
+                            )
+                            _cycle_filtered += 1
+                            continue
+                        if float(policy["risk_usd"]) <= 0:
+                            logger.info(
+                                "[VariantC] %s skipped - model %s risk_usd=%.2f <= 0",
+                                symbol, model_code, float(policy["risk_usd"]),
+                            )
+                            _cycle_filtered += 1
+                            continue
+
+                        r = dict(r_raw)
+                        r["model_display_name"] = policy["display_name"]
+
                         direction = r["direction"]
                         raw_score = r.get("score", 0)
-                        rr_ratio  = float(r.get("rr_val") or rr_setting)
+                        rr_ratio  = float(r.get("rr_val") or policy["rr_ratio"] or rr_setting)
                         m3_ts     = r.get("m3_trigger_ts")
                         entry_ref = float(r.get("entry_price") or r.get("entry") or 0)
                         sl        = float(r.get("stop_loss")   or r.get("sl")    or 0)
@@ -1094,8 +1124,8 @@ async def auto_scan_loop():
                             # Using raw entry matches backtest fill price exactly.
                             effective_entry   = entry_ref
                             fixed_spread_pips = SPREAD_PIPS.get(symbol.upper(), 1.5)
-                            risk_mult         = float(r.get("risk_multiplier") or 1.0)
-                            trade_risk_usd    = round(risk_usd * risk_mult, 2)
+                            trade_risk_usd    = round(float(policy["risk_usd"]), 2)
+                            risk_mult         = round(trade_risk_usd / max(risk_usd, 0.01), 2)
 
                             if exec_mode == "auto":
                                 lot = _calculate_lot(trade_risk_usd, effective_entry, sl, symbol, user)

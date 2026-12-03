@@ -34,7 +34,25 @@ def scan(db: Session = Depends(get_db), user=Depends(get_current_user)):
         ).all()
     }
 
+    filtered_results = []
     for r in results:
+        model_code = r.get("strategy_tier", "U1_STANDARD")
+        policy = crud.resolve_model_execution_policy(
+            db, user.id, model_code, fallback_risk_usd=risk_usd, fallback_rr=rr_ratio
+        )
+        if not policy["is_enabled"]:
+            continue
+
+        model_risk_usd = float(policy["risk_usd"])
+        if model_risk_usd <= 0:
+            continue
+
+        r_out = dict(r)
+        r_out["model_code"] = policy["model_code"]
+        r_out["model_display_name"] = policy["display_name"]
+        r_out["risk_usd"] = model_risk_usd
+        filtered_results.append(r_out)
+
         key = f"{r['symbol']}_{r['timeframe']}"
         if key in pending_symbols:
             continue
@@ -43,7 +61,7 @@ def scan(db: Session = Depends(get_db), user=Depends(get_current_user)):
             sl    = float(r.get("stop_loss")   or r.get("sl")    or 0)
             tp    = float(r.get(rr_key) or r.get("tp_1_3") or 0)
             lot   = calculate_lot_size(
-                risk_usd=risk_usd,
+                risk_usd=model_risk_usd,
                 entry=entry,
                 stop_loss=sl,
                 symbol_info={"volume_min": 0.01, "volume_step": 0.01},
@@ -54,7 +72,8 @@ def scan(db: Session = Depends(get_db), user=Depends(get_current_user)):
                 "user_id":          user.id,
                 "symbol":           r["symbol"],
                 "direction":        r["direction"],
-                "strategy":         r.get("pattern_name"),
+                "strategy":         r.get("pattern_name") or f"Variant C [{policy['display_name']}]",
+                "model_code":       policy["model_code"],
                 "entry_price":      entry,
                 "stop_loss":        sl,
                 "take_profit":      tp,
@@ -62,7 +81,7 @@ def scan(db: Session = Depends(get_db), user=Depends(get_current_user)):
                 "tp_pips":          None,
                 "rr_ratio":         f"1:{int(rr_ratio)}",
                 "lot_size":         lot,
-                "risk_usd":         risk_usd,
+                "risk_usd":         model_risk_usd,
                 "h4_trend":         r.get("htf_bias"),
                 "h1_trend":         None,
                 "session":          r.get("session"),
@@ -74,9 +93,9 @@ def scan(db: Session = Depends(get_db), user=Depends(get_current_user)):
             if getattr(user, "telegram_chat_id", None):
                 try:
                     from app.notifications.telegram_bot import send_signal_alert
-                    alert_payload = dict(r)
+                    alert_payload = dict(r_out)
                     alert_payload["id"]       = saved.id
-                    alert_payload["risk_usd"] = risk_usd
+                    alert_payload["risk_usd"] = model_risk_usd
                     alert_payload["rr_ratio"] = f"1:{int(rr_ratio)}"
                     alert_payload["lot_size"] = lot
                     alert_payload["take_profit"] = tp
@@ -86,7 +105,7 @@ def scan(db: Session = Depends(get_db), user=Depends(get_current_user)):
         except Exception:
             pass
 
-    return results
+    return filtered_results
 
 
 @router.get("/scan/{symbol}")

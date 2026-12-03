@@ -84,17 +84,33 @@ def get_settings(db: Session = Depends(get_db), user=Depends(get_current_user)):
         res["has_gemini_key"] = False
     if not res.get("data_source"):
         res["data_source"] = "mt5" if user.mt5_login else ""
+    model_rows = crud.get_user_strategy_models(db, user.id)
+    res["strategy_models"] = [
+        {
+            "model_code":     m.model_code,
+            "display_name":   m.display_name,
+            "description":    m.description or "",
+            "is_enabled":     bool(m.is_enabled),
+            "risk_usd":       float(m.risk_usd),
+            "rr_ratio":       m.rr_ratio,
+            "max_trades_day": m.max_trades_day,
+            "sort_order":     m.sort_order,
+        }
+        for m in model_rows
+    ]
     return res
 
 @settings_router.put("/")
 def update_settings(data: SettingsUpdate, db: Session = Depends(get_db), user=Depends(get_current_user)):
     from app.db.models import User
-    for key, value in data.model_dump(exclude_none=True).items():
+    for key, value in data.model_dump(exclude_unset=True, exclude_none=True).items():
         if key == "telegram_chat_id":
             u = db.query(User).filter(User.id == user.id).first()
             if u:
                 u.telegram_chat_id = str(value).strip()
                 db.commit()
+        elif key == "strategy_models":
+            crud.upsert_user_strategy_models(db, user.id, value)
         else:
             crud.upsert_setting(db, user.id, key, str(value))
     return {"message": "Settings updated"}

@@ -70,16 +70,27 @@ class PerformanceResponse(BaseModel):
     total_profit_usd: float
     total_loss_usd:   float
 
+class StrategyModelConfigItem(BaseModel):
+    model_code:     str
+    display_name:   Optional[str]   = None
+    description:    Optional[str]   = None
+    is_enabled:     bool            = True
+    risk_usd:       float           = 1.0
+    rr_ratio:       Optional[float] = None
+    max_trades_day: Optional[int]   = None
+
+
 class SettingsUpdate(BaseModel):
-    max_risk_usd:      Optional[float] = 1.0
-    max_trades_day:    Optional[int]   = 2
-    max_losses_day:    Optional[int]   = 2
-    rr_ratio:          Optional[float] = 2.0
-    london_session:    Optional[bool]  = True
-    newyork_session:   Optional[bool]  = True
-    telegram_alerts:   Optional[bool]  = True
+    max_risk_usd:      Optional[float] = None
+    max_trades_day:    Optional[int]   = None
+    max_losses_day:    Optional[int]   = None
+    rr_ratio:          Optional[float] = None
+    london_session:    Optional[bool]  = None
+    newyork_session:   Optional[bool]  = None
+    telegram_alerts:   Optional[bool]  = None
     data_source:       Optional[str]   = None
-    execution_mode:    Optional[str]   = "manual"
+    execution_mode:    Optional[str]   = None
     gemini_api_key:    Optional[str]   = None
     telegram_chat_id:  Optional[str]   = None
     pairs:             Optional[List[str]] = None
+    strategy_models:   Optional[List[StrategyModelConfigItem]] = None
