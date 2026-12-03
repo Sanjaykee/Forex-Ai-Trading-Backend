@@ -32,8 +32,8 @@ from app.analysis.smc.fvg import detect_fvg
 
 logger = logging.getLogger(__name__)
 
-# ── Option B: U1 (H4 Alignment) + U6 (Top-4 Sniper Tier) Configuration ───────
-SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURJPY"}
+# ── Option B: U1 (H4 Alignment) + U6 (Top-5 Sniper Tier) Configuration ───────
+SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURJPY", "EURGBP"}
 JUDAS_OPEN_HOURS_UTC = {0, 7, 8, 12}
 SNIPER_D1_ADX_MIN = 20.0
 SNIPER_RISK_MULTIPLIER = float(os.environ.get("SNIPER_RISK_MULTIPLIER", "2.0"))
@@ -1156,18 +1156,16 @@ def classify_u6_sniper_tier(
 ) -> Tuple[bool, float, str]:
     """
     U6 Sniper Tier Classifier (high-win-rate A++ tier):
-      1. Pair in SNIPER_PAIRS (EURUSD, GBPUSD, USDCHF, EURJPY)
+      1. Pair in SNIPER_PAIRS (EURUSD, GBPUSD, USDCHF, EURJPY, EURGBP)
       2. Closed D1 ADX(14) >= 20.0 (when df_d1 is provided)
       3. Pure MTF SMC setup (excludes Asian Range Fade)
-      4. True Discount/Premium (excludes EQUILIBRIUM)
-      5. Outside Judas open stop-run hours (00, 07, 08, 12 UTC)
+      4. Outside Judas open stop-run hours (00, 07, 08, 12 UTC)
+      (EQUILIBRIUM m15_location is permitted under Step 1 expansion)
     Returns (is_sniper, risk_multiplier, tier_name).
     """
     if symbol.upper() not in SNIPER_PAIRS:
         return False, 1.0, "U1_STANDARD"
     if "Asian Range Fade" in str(setup.get("setup_class", "")):
-        return False, 1.0, "U1_STANDARD"
-    if str(setup.get("m15_location", "")).upper() == "EQUILIBRIUM":
         return False, 1.0, "U1_STANDARD"
 
     entry_hr = pd.Timestamp(setup.get("entry_time") or t_m5).hour

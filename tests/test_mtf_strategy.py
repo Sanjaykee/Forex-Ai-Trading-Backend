@@ -366,13 +366,20 @@ def test_classify_u6_sniper_tier_criteria():
     assert mult == 2.0
     assert tier == "U6_SNIPER"
 
+    # EURGBP -> now in SNIPER_PAIRS (U6_SNIPER)
+    assert classify_u6_sniper_tier("EURGBP", base_setup, df_d1, t_m5) == (True, 2.0, "U6_SNIPER")
+
     # USDJPY & NZDUSD not in SNIPER_PAIRS -> U1_STANDARD
     assert classify_u6_sniper_tier("USDJPY", base_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
     assert classify_u6_sniper_tier("NZDUSD", base_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
 
-    # Equilibrium -> U1_STANDARD
+    # Equilibrium -> now allowed in U6_SNIPER (Step 1 expansion)
     eq_setup = {**base_setup, "m15_location": "EQUILIBRIUM"}
-    assert classify_u6_sniper_tier("EURUSD", eq_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
+    assert classify_u6_sniper_tier("EURUSD", eq_setup, df_d1, t_m5) == (True, 2.0, "U6_SNIPER")
+
+    # Asian Range Fade -> still U1_STANDARD
+    fade_setup = {**base_setup, "setup_class": "Asian Range Fade"}
+    assert classify_u6_sniper_tier("EURUSD", fade_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
 
     # Major M5 Swing -> now allowed in U6_SNIPER
     m5_setup = {**base_setup, "liquidity_type": "Major M5 Swing Low (SSL)"}
