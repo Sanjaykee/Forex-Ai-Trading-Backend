@@ -119,7 +119,8 @@ def _no_data_symbol_info(symbol: str) -> dict:
 
 
 PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF",
-         "NZDUSD", "USDCAD", "EURJPY", "EURGBP"]
+         "NZDUSD", "USDCAD", "EURJPY", "EURGBP",
+         "EURCHF", "EURCAD"]
 
 
 def _all_pairs() -> list:

@@ -366,8 +366,9 @@ def test_classify_u6_sniper_tier_criteria():
     assert mult == 2.0
     assert tier == "U6_SNIPER"
 
-    # EURGBP -> now in SNIPER_PAIRS (U6_SNIPER)
-    assert classify_u6_sniper_tier("EURGBP", base_setup, df_d1, t_m5) == (True, 2.0, "U6_SNIPER")
+    # EURGBP, EURCHF, EURCAD, USDCAD -> now in SNIPER_PAIRS (U6_SNIPER)
+    for sp in ("EURGBP", "EURCHF", "EURCAD", "USDCAD"):
+        assert classify_u6_sniper_tier(sp, base_setup, df_d1, t_m5) == (True, 2.0, "U6_SNIPER")
 
     # USDJPY & NZDUSD not in SNIPER_PAIRS -> U1_STANDARD
     assert classify_u6_sniper_tier("USDJPY", base_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
@@ -393,8 +394,13 @@ def test_classify_u6_sniper_tier_criteria():
 def test_option_b_excludes_audusd_and_gbpjpy():
     from app.signals.scanner import PAIRS as SCANNER_PAIRS
     from app.mt5.source_router import PAIRS as ROUTER_PAIRS
-    assert len(SCANNER_PAIRS) == 8
+    assert len(SCANNER_PAIRS) == 10
     for excluded in ("AUDUSD", "GBPJPY", "AUDJPY", "CADJPY"):
         assert excluded not in SCANNER_PAIRS
-    assert "EURGBP" in SCANNER_PAIRS
+    for included in ("EURGBP", "EURCHF", "EURCAD", "USDCAD"):
+        assert included in SCANNER_PAIRS
     assert SCANNER_PAIRS == ROUTER_PAIRS
+
+    from app.analysis.smc.mtf_strategy import SNIPER_ONLY_PAIRS, SNIPER_PAIRS
+    assert "EURCAD" in SNIPER_ONLY_PAIRS
+    assert "EURCAD" in SNIPER_PAIRS

@@ -52,9 +52,10 @@ CACHE_TAIL_FETCH = 6
 
 logger = logging.getLogger(__name__)
 
-# Option B active pairs (8 clean pairs — includes EURGBP; excludes AUDUSD, GBPJPY, AUDJPY, CADJPY)
+# Option B active pairs (10 clean pairs — includes EURGBP, EURCHF, EURCAD [Sniper-Only]; excludes AUDUSD, GBPJPY, AUDJPY, CADJPY)
 PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF",
-         "NZDUSD", "USDCAD", "EURJPY", "EURGBP"]
+         "NZDUSD", "USDCAD", "EURJPY", "EURGBP",
+         "EURCHF", "EURCAD"]
 
 HTF_MAP = {"M3": "M15", "M5": "H1", "M15": "H4"}
 

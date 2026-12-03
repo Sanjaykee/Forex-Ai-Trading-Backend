@@ -32,8 +32,10 @@ from app.analysis.smc.fvg import detect_fvg
 
 logger = logging.getLogger(__name__)
 
-# ── Option B: U1 (H4 Alignment) + U6 (Top-5 Sniper Tier) Configuration ───────
-SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURJPY", "EURGBP"}
+# ── Option B: U1 (H4 Alignment) + U6 (Top-8 Sniper Tier) Configuration ───────
+SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURJPY", "EURGBP", "EURCHF", "EURCAD", "USDCAD"}
+# Pairs that only qualify for U6_SNIPER (weak in U1_STANDARD; skipped if setup is U1_STANDARD)
+SNIPER_ONLY_PAIRS = {"EURCAD"}
 JUDAS_OPEN_HOURS_UTC = {0, 7, 8, 12}
 SNIPER_D1_ADX_MIN = 20.0
 SNIPER_RISK_MULTIPLIER = float(os.environ.get("SNIPER_RISK_MULTIPLIER", "2.0"))
@@ -1156,7 +1158,7 @@ def classify_u6_sniper_tier(
 ) -> Tuple[bool, float, str]:
     """
     U6 Sniper Tier Classifier (high-win-rate A++ tier):
-      1. Pair in SNIPER_PAIRS (EURUSD, GBPUSD, USDCHF, EURJPY, EURGBP)
+      1. Pair in SNIPER_PAIRS (EURUSD, GBPUSD, USDCHF, EURJPY, EURGBP, EURCHF, EURCAD, USDCAD)
       2. Closed D1 ADX(14) >= 20.0 (when df_d1 is provided)
       3. Pure MTF SMC setup (excludes Asian Range Fade)
       4. Outside Judas open stop-run hours (00, 07, 08, 12 UTC)
@@ -1215,6 +1217,8 @@ def evaluate_mtf_smc_setup(
     if sess_name == "Asian":
         asian_fade = evaluate_asian_range_fade(df15, df5, symbol, t_m5)
         if asian_fade["valid"]:
+            if symbol.upper() in SNIPER_ONLY_PAIRS:
+                return {**empty, "reason": f"sniper_only_pair ({symbol.upper()} skips Asian Range Fade)"}
             h4_ok, h4_reason = check_h4_alignment(df_h4, t_m5, current_close, asian_fade["direction"])
             if not h4_ok:
                 return {**empty, "reason": f"h4_counter_trend ({h4_reason})"}
@@ -1403,6 +1407,8 @@ def evaluate_mtf_smc_setup(
         "disp_ratio": disp_info.get("ratio", 1.0),
     }
     is_sniper, risk_mult, tier_name = classify_u6_sniper_tier(symbol, setup_out, df_d1, t_m5)
+    if not is_sniper and symbol.upper() in SNIPER_ONLY_PAIRS:
+        return {**empty, "reason": f"sniper_only_pair ({symbol.upper()} requires U6_SNIPER)"}
     setup_out["strategy_tier"] = tier_name
     setup_out["is_sniper"] = is_sniper
     setup_out["risk_multiplier"] = risk_mult
