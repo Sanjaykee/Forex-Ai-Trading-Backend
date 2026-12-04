@@ -32,12 +32,15 @@ from app.analysis.smc.fvg import detect_fvg
 
 logger = logging.getLogger(__name__)
 
-# ── Option B: U1 (H4 Alignment) + U6 (Top-8 Sniper Tier) Configuration ───────
+# ── Option B + E2: U1 (H4 Alignment + D1 ADX>=18 + 1:2.0 RR) & U6 (Sniper) ──
 SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURJPY", "EURGBP", "EURCHF", "EURCAD", "USDCAD"}
 # Pairs that only qualify for U6_SNIPER (weak in U1_STANDARD; skipped if setup is U1_STANDARD)
 SNIPER_ONLY_PAIRS = {"EURCAD"}
 JUDAS_OPEN_HOURS_UTC = {0, 7, 8, 12}
 SNIPER_D1_ADX_MIN = 20.0
+U1_D1_ADX_MIN = 18.0
+U1_RR_TARGET = 2.0
+U1_BLOCKED_SESSIONS = {"New York"}
 SNIPER_RISK_MULTIPLIER = float(os.environ.get("SNIPER_RISK_MULTIPLIER", "2.0"))
 
 # ── Session & Killzone Configurations (UTC) ──────────────────────────────────
@@ -1183,6 +1186,18 @@ def classify_u6_sniper_tier(
 
 # ── Step 12: Unified Strategy Evaluation Function (Backtest & Live) ───────────
 
+def _apply_u1_rr(setup: dict, target_rr: float = U1_RR_TARGET) -> None:
+    """Set U1_STANDARD target RR (1:2.0) and recompute take_profit from entry/SL."""
+    risk_dist = abs(float(setup["entry_price"]) - float(setup["stop_loss"]))
+    setup["rr_val"] = target_rr
+    setup["take_profit"] = round(
+        float(setup["entry_price"]) + risk_dist * target_rr
+        if setup["direction"] == "BUY"
+        else float(setup["entry_price"]) - risk_dist * target_rr,
+        5,
+    )
+
+
 def evaluate_mtf_smc_setup(
     df15: pd.DataFrame,
     df5: pd.DataFrame,
@@ -1213,6 +1228,11 @@ def evaluate_mtf_smc_setup(
     if not is_sess:
         return {**empty, "reason": "outside_session"}
 
+    # Pre-compute closed D1 ADX(14) gate when Daily candles are provided (E2: D1 ADX >= 18 for U1)
+    d1_adx = None
+    if df_d1 is not None and not df_d1.empty:
+        d1_adx = compute_closed_d1_adx(df_d1, t_m5)
+
     # In Asian session: evaluate the specialized Trend-Aligned Range Fade strategy first
     if sess_name == "Asian":
         asian_fade = evaluate_asian_range_fade(df15, df5, symbol, t_m5)
@@ -1222,6 +1242,9 @@ def evaluate_mtf_smc_setup(
             h4_ok, h4_reason = check_h4_alignment(df_h4, t_m5, current_close, asian_fade["direction"])
             if not h4_ok:
                 return {**empty, "reason": f"h4_counter_trend ({h4_reason})"}
+            if df_d1 is not None and not df_d1.empty and (d1_adx is None or d1_adx < U1_D1_ADX_MIN):
+                return {**empty, "reason": f"u1_low_d1_adx ({d1_adx} < {U1_D1_ADX_MIN})"}
+            _apply_u1_rr(asian_fade)
             asian_fade["strategy_tier"] = "U1_STANDARD"
             asian_fade["is_sniper"] = False
             asian_fade["risk_multiplier"] = 1.0
@@ -1236,10 +1259,12 @@ def evaluate_mtf_smc_setup(
 
     trade_dir = "BUY" if m15_bias == "BULLISH" else "SELL"
 
-    # 2a. U1 Base Strategy Gate: Zero-Lookahead H4 Alignment
+    # 2a. U1 Base Strategy Gate: Zero-Lookahead H4 Alignment + D1 ADX >= 18
     h4_ok, h4_reason = check_h4_alignment(df_h4, t_m5, current_close, trade_dir)
     if not h4_ok:
         return {**empty, "reason": f"h4_counter_trend ({h4_reason})"}
+    if df_d1 is not None and not df_d1.empty and (d1_adx is None or d1_adx < U1_D1_ADX_MIN):
+        return {**empty, "reason": f"u1_low_d1_adx ({d1_adx} < {U1_D1_ADX_MIN})"}
 
     # 3. External Liquidity Sweep (Evaluated before M15 alignment to check for Macro Sweeps)
     sess_levels = get_session_levels(df5, t_m5)
@@ -1409,6 +1434,10 @@ def evaluate_mtf_smc_setup(
     is_sniper, risk_mult, tier_name = classify_u6_sniper_tier(symbol, setup_out, df_d1, t_m5)
     if not is_sniper and symbol.upper() in SNIPER_ONLY_PAIRS:
         return {**empty, "reason": f"sniper_only_pair ({symbol.upper()} requires U6_SNIPER)"}
+    if not is_sniper and sess_name in U1_BLOCKED_SESSIONS:
+        return {**empty, "reason": f"u1_session_blocked ({sess_name})"}
+    if not is_sniper:
+        _apply_u1_rr(setup_out)
     setup_out["strategy_tier"] = tier_name
     setup_out["is_sniper"] = is_sniper
     setup_out["risk_multiplier"] = risk_mult

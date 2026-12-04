@@ -14,9 +14,8 @@ from app.analysis.smc.mtf_strategy import run_mtf_smc_backtest
 from app.risk.position_sizer import (
     calculate_lot_size, actual_risk_usd, _get_instrument_params
 )
-PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF",
-         "NZDUSD", "USDCAD", "EURJPY", "EURGBP",
-         "EURCHF", "EURCAD"]
+PAIRS = ["EURUSD", "GBPUSD", "USDCHF", "USDCAD",
+         "EURJPY", "EURGBP", "EURCHF", "EURCAD"]
 
 TODAY      = str(date.today())
 START_DATE = sys.argv[1] if len(sys.argv) > 1 else TODAY

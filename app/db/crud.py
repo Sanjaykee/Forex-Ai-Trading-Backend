@@ -159,9 +159,10 @@ DEFAULT_STRATEGY_MODELS = [
     {
         "model_code": "U1_STANDARD",
         "display_name": "U1 Standard",
-        "description": "Base H4-aligned setups across active clean pairs (incl. Asian Fade & Judas hours)",
+        "description": "Base H4-aligned setups (8 clean pairs, D1 ADX >= 18, 1:2.0 RR, Asian + London)",
         "is_enabled": True,
         "risk_usd": 1.0,
+        "rr_ratio": 2.0,
         "sort_order": 2,
     },
 ]
@@ -190,6 +191,7 @@ def ensure_user_strategy_models(db: Session, user_id: int):
                 description=meta["description"],
                 is_enabled=meta["is_enabled"],
                 risk_usd=round(base_risk, 2) if base_risk_raw else meta["risk_usd"],
+                rr_ratio=meta.get("rr_ratio"),
                 sort_order=meta["sort_order"],
             ))
             added = True

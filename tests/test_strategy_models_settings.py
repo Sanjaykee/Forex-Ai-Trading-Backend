@@ -35,6 +35,8 @@ def test_user_strategy_models_crud_and_extensibility():
         rows = crud.get_user_strategy_models(db, user.id)
         assert [r.model_code for r in rows] == ["U6_SNIPER", "U1_STANDARD"]
         assert all(r.is_enabled for r in rows)
+        u1_default = crud.resolve_model_execution_policy(db, user.id, "U1_STANDARD")
+        assert u1_default["rr_ratio"] == 2.0
 
         # $25 live account configuration: U6 Sniper ONLY @ $1.00, U1 OFF @ $0.50
         crud.upsert_user_strategy_models(

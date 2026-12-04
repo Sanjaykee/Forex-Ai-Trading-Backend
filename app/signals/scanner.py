@@ -24,7 +24,7 @@ H1_MAX_AGE_MINUTES      = int(os.environ.get("H1_MAX_AGE_MINUTES", "15"))
 # Backtest always fills at M3 trigger close with no drift or age check.
 # These guards are DISABLED for backtest parity.
 MAX_ENTRY_DRIFT_PIPS        = float(os.environ.get("MAX_ENTRY_DRIFT_PIPS", "999.0"))   # effectively disabled
-MIN_RR_AFTER_FILL           = float(os.environ.get("MIN_RR_AFTER_FILL", "2.5"))
+MIN_RR_AFTER_FILL           = float(os.environ.get("MIN_RR_AFTER_FILL", "1.95"))
 MAX_M3_TRIGGER_AGE_MINUTES  = float(os.environ.get("MAX_M3_TRIGGER_AGE_MINUTES", "999.0"))  # effectively disabled
 
 # ── In-memory candle cache ────────────────────────────────────────────────────
@@ -52,10 +52,9 @@ CACHE_TAIL_FETCH = 6
 
 logger = logging.getLogger(__name__)
 
-# Option B active pairs (10 clean pairs — includes EURGBP, EURCHF, EURCAD [Sniper-Only]; excludes AUDUSD, GBPJPY, AUDJPY, CADJPY)
-PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF",
-         "NZDUSD", "USDCAD", "EURJPY", "EURGBP",
-         "EURCHF", "EURCAD"]
+# E2 Clean 8 Pairs (all in SNIPER_PAIRS, EURCAD Sniper-Only; excludes AUDUSD, GBPJPY, AUDJPY, CADJPY, USDJPY, NZDUSD)
+PAIRS = ["EURUSD", "GBPUSD", "USDCHF", "USDCAD",
+         "EURJPY", "EURGBP", "EURCHF", "EURCAD"]
 
 HTF_MAP = {"M3": "M15", "M5": "H1", "M15": "H4"}
 
@@ -646,10 +645,11 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
 
     # ── Guard 5: RR check from M3 trigger entry (same basis as backtest) ──────
     effective_rr = (tp_dist / sl_dist) if sl_dist > 0 else 0.0
-    if effective_rr < MIN_RR_AFTER_FILL:
+    min_req_rr = 2.45 if setup.get("is_sniper") else MIN_RR_AFTER_FILL
+    if effective_rr < min_req_rr:
         logger.info(
             "[VariantC] %s skipped: R/R %.2f below min %.2f at M3 trigger entry",
-            symbol, effective_rr, MIN_RR_AFTER_FILL,
+            symbol, effective_rr, min_req_rr,
         )
         return None
 
@@ -870,7 +870,8 @@ def scan_pair_all_m5_candles(
 
         # Guard 5: RR
         effective_rr = (tp_dist / sl_dist) if sl_dist > 0 else 0.0
-        if effective_rr < MIN_RR_AFTER_FILL:
+        min_req_rr = 2.45 if setup.get("is_sniper") else MIN_RR_AFTER_FILL
+        if effective_rr < min_req_rr:
             continue
 
         signals.append({

@@ -392,15 +392,31 @@ def test_classify_u6_sniper_tier_criteria():
 
 
 def test_option_b_excludes_audusd_and_gbpjpy():
-    from app.signals.scanner import PAIRS as SCANNER_PAIRS
+    from app.signals.scanner import PAIRS as SCANNER_PAIRS, MIN_RR_AFTER_FILL
     from app.mt5.source_router import PAIRS as ROUTER_PAIRS
-    assert len(SCANNER_PAIRS) == 10
-    for excluded in ("AUDUSD", "GBPJPY", "AUDJPY", "CADJPY"):
+    assert len(SCANNER_PAIRS) == 8
+    for excluded in ("AUDUSD", "GBPJPY", "AUDJPY", "CADJPY", "USDJPY", "NZDUSD"):
         assert excluded not in SCANNER_PAIRS
     for included in ("EURGBP", "EURCHF", "EURCAD", "USDCAD"):
         assert included in SCANNER_PAIRS
     assert SCANNER_PAIRS == ROUTER_PAIRS
+    assert MIN_RR_AFTER_FILL <= 2.0
 
-    from app.analysis.smc.mtf_strategy import SNIPER_ONLY_PAIRS, SNIPER_PAIRS
+    from app.analysis.smc.mtf_strategy import (
+        SNIPER_ONLY_PAIRS, SNIPER_PAIRS, U1_D1_ADX_MIN, U1_RR_TARGET, U1_BLOCKED_SESSIONS, _apply_u1_rr
+    )
     assert "EURCAD" in SNIPER_ONLY_PAIRS
     assert "EURCAD" in SNIPER_PAIRS
+    assert U1_D1_ADX_MIN == 18.0
+    assert U1_RR_TARGET == 2.0
+    assert U1_BLOCKED_SESSIONS == {"New York"}
+
+    buy_setup = {"direction": "BUY", "entry_price": 1.1000, "stop_loss": 1.0990, "rr_val": 2.5}
+    _apply_u1_rr(buy_setup)
+    assert buy_setup["rr_val"] == 2.0
+    assert buy_setup["take_profit"] == 1.1020
+
+    sell_setup = {"direction": "SELL", "entry_price": 1.1000, "stop_loss": 1.1010, "rr_val": 3.0}
+    _apply_u1_rr(sell_setup)
+    assert sell_setup["rr_val"] == 2.0
+    assert sell_setup["take_profit"] == 1.0980
