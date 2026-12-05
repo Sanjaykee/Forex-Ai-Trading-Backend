@@ -83,4 +83,5 @@ def get_all_pairs() -> list:
     return [
         "EURUSD", "GBPUSD", "USDCHF", "USDCAD",
         "EURJPY", "EURGBP", "EURCHF", "EURCAD",
+        "EURAUD", "CHFJPY",
     ]

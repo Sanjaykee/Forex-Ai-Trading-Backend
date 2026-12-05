@@ -32,22 +32,35 @@ from app.analysis.smc.fvg import detect_fvg
 
 logger = logging.getLogger(__name__)
 
-# ── Option B + E2: U1 (H4 Alignment + D1 ADX>=18 + 1:2.0 RR) & U6 (Sniper) ──
+# ── Option B + E2 + #8b: U1 (H4 Alignment + Pair ADX + 1:2.0 RR) & U6 (Sniper) ──
 SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURJPY", "EURGBP", "EURCHF", "EURCAD", "USDCAD"}
 # Pairs that only qualify for U6_SNIPER (weak in U1_STANDARD; skipped if setup is U1_STANDARD)
 SNIPER_ONLY_PAIRS = {"EURCAD"}
+# Pairs added strictly for U1_STANDARD during London session (07-10 UTC)
+LONDON_ONLY_U1_PAIRS = {"EURAUD", "CHFJPY"}
+# Pairs that skip Asian Range Fade (EURCAD Sniper-Only; EURAUD/CHFJPY London-only; EURUSD weak in Asian Fade)
+NO_ASIAN_FADE_PAIRS = SNIPER_ONLY_PAIRS | LONDON_ONLY_U1_PAIRS | {"EURUSD"}
 JUDAS_OPEN_HOURS_UTC = {0, 7, 8, 12}
 SNIPER_D1_ADX_MIN = 20.0
 U1_D1_ADX_MIN = 18.0
+U1_D1_ADX_MIN_OVERRIDES = {"EURGBP": 14.0, "EURCHF": 14.0}
 U1_RR_TARGET = 2.0
 U1_BLOCKED_SESSIONS = {"New York"}
+# NY Open Overlap (12 UTC) is profitable for U1; 13-16 UTC remains blocked
+U1_NY_ALLOWED_HOURS_UTC = {12}
 SNIPER_RISK_MULTIPLIER = float(os.environ.get("SNIPER_RISK_MULTIPLIER", "2.0"))
+
+
+def _u1_d1_adx_min(symbol: str) -> float:
+    """Return pair-specific closed D1 ADX(14) minimum for U1_STANDARD."""
+    return U1_D1_ADX_MIN_OVERRIDES.get(symbol.upper(), U1_D1_ADX_MIN)
+
 
 # ── Session & Killzone Configurations (UTC) ──────────────────────────────────
 ALLOWED_SESSIONS = {
     "London":   (7, 11),   # 07:00 - 11:00 UTC (12:30 - 16:30 IST)
     "New York": (12, 17),  # 12:00 - 17:00 UTC (17:30 - 22:30 IST)
-    "Asian":    (0, 4),    # 00:00 - 04:00 UTC (05:30 - 09:30 IST)
+    "Asian":    (0, 5),    # 00:00 - 05:00 UTC (05:30 - 10:30 IST)
 }
 
 
@@ -1228,8 +1241,12 @@ def evaluate_mtf_smc_setup(
     if not is_sess:
         return {**empty, "reason": "outside_session"}
 
-    # Pre-compute closed D1 ADX(14) gate when Daily candles are provided (E2: D1 ADX >= 18 for U1)
+    if symbol.upper() in LONDON_ONLY_U1_PAIRS and sess_name != "London":
+        return {**empty, "reason": f"london_only_pair ({symbol.upper()} skips {sess_name})"}
+
+    # Pre-compute closed D1 ADX(14) gate when Daily candles are provided
     d1_adx = None
+    u1_adx_min = _u1_d1_adx_min(symbol)
     if df_d1 is not None and not df_d1.empty:
         d1_adx = compute_closed_d1_adx(df_d1, t_m5)
 
@@ -1237,13 +1254,13 @@ def evaluate_mtf_smc_setup(
     if sess_name == "Asian":
         asian_fade = evaluate_asian_range_fade(df15, df5, symbol, t_m5)
         if asian_fade["valid"]:
-            if symbol.upper() in SNIPER_ONLY_PAIRS:
-                return {**empty, "reason": f"sniper_only_pair ({symbol.upper()} skips Asian Range Fade)"}
+            if symbol.upper() in NO_ASIAN_FADE_PAIRS:
+                return {**empty, "reason": f"no_asian_fade_pair ({symbol.upper()} skips Asian Range Fade)"}
             h4_ok, h4_reason = check_h4_alignment(df_h4, t_m5, current_close, asian_fade["direction"])
             if not h4_ok:
                 return {**empty, "reason": f"h4_counter_trend ({h4_reason})"}
-            if df_d1 is not None and not df_d1.empty and (d1_adx is None or d1_adx < U1_D1_ADX_MIN):
-                return {**empty, "reason": f"u1_low_d1_adx ({d1_adx} < {U1_D1_ADX_MIN})"}
+            if df_d1 is not None and not df_d1.empty and (d1_adx is None or d1_adx < u1_adx_min):
+                return {**empty, "reason": f"u1_low_d1_adx ({d1_adx} < {u1_adx_min})"}
             _apply_u1_rr(asian_fade)
             asian_fade["strategy_tier"] = "U1_STANDARD"
             asian_fade["is_sniper"] = False
@@ -1259,12 +1276,12 @@ def evaluate_mtf_smc_setup(
 
     trade_dir = "BUY" if m15_bias == "BULLISH" else "SELL"
 
-    # 2a. U1 Base Strategy Gate: Zero-Lookahead H4 Alignment + D1 ADX >= 18
+    # 2a. U1 Base Strategy Gate: Zero-Lookahead H4 Alignment + Pair-Aware D1 ADX
     h4_ok, h4_reason = check_h4_alignment(df_h4, t_m5, current_close, trade_dir)
     if not h4_ok:
         return {**empty, "reason": f"h4_counter_trend ({h4_reason})"}
-    if df_d1 is not None and not df_d1.empty and (d1_adx is None or d1_adx < U1_D1_ADX_MIN):
-        return {**empty, "reason": f"u1_low_d1_adx ({d1_adx} < {U1_D1_ADX_MIN})"}
+    if df_d1 is not None and not df_d1.empty and (d1_adx is None or d1_adx < u1_adx_min):
+        return {**empty, "reason": f"u1_low_d1_adx ({d1_adx} < {u1_adx_min})"}
 
     # 3. External Liquidity Sweep (Evaluated before M15 alignment to check for Macro Sweeps)
     sess_levels = get_session_levels(df5, t_m5)
@@ -1434,8 +1451,8 @@ def evaluate_mtf_smc_setup(
     is_sniper, risk_mult, tier_name = classify_u6_sniper_tier(symbol, setup_out, df_d1, t_m5)
     if not is_sniper and symbol.upper() in SNIPER_ONLY_PAIRS:
         return {**empty, "reason": f"sniper_only_pair ({symbol.upper()} requires U6_SNIPER)"}
-    if not is_sniper and sess_name in U1_BLOCKED_SESSIONS:
-        return {**empty, "reason": f"u1_session_blocked ({sess_name})"}
+    if not is_sniper and sess_name in U1_BLOCKED_SESSIONS and t_m5.hour not in U1_NY_ALLOWED_HOURS_UTC:
+        return {**empty, "reason": f"u1_session_blocked ({sess_name} {t_m5.hour:02d} UTC)"}
     if not is_sniper:
         _apply_u1_rr(setup_out)
     setup_out["strategy_tier"] = tier_name

@@ -15,7 +15,8 @@ from app.risk.position_sizer import (
     calculate_lot_size, actual_risk_usd, _get_instrument_params
 )
 PAIRS = ["EURUSD", "GBPUSD", "USDCHF", "USDCAD",
-         "EURJPY", "EURGBP", "EURCHF", "EURCAD"]
+         "EURJPY", "EURGBP", "EURCHF", "EURCAD",
+         "EURAUD", "CHFJPY"]
 
 TODAY      = str(date.today())
 START_DATE = sys.argv[1] if len(sys.argv) > 1 else TODAY
