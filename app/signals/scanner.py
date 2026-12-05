@@ -52,9 +52,10 @@ CACHE_TAIL_FETCH = 6
 
 logger = logging.getLogger(__name__)
 
-# E2 Clean 8 Pairs (all in SNIPER_PAIRS, EURCAD Sniper-Only; excludes AUDUSD, GBPJPY, AUDJPY, CADJPY, USDJPY, NZDUSD)
+# E2 + #8b Clean 10 Pairs (8 core SNIPER_PAIRS with EURCAD Sniper-Only + EURAUD/CHFJPY London-Only U1)
 PAIRS = ["EURUSD", "GBPUSD", "USDCHF", "USDCAD",
-         "EURJPY", "EURGBP", "EURCHF", "EURCAD"]
+         "EURJPY", "EURGBP", "EURCHF", "EURCAD",
+         "EURAUD", "CHFJPY"]
 
 HTF_MAP = {"M3": "M15", "M5": "H1", "M15": "H4"}
 

@@ -319,8 +319,8 @@ def _get_session() -> str:
 
     Mirrors ALLOWED_SESSIONS in app/analysis/smc/mtf_strategy.py exactly so
     the live scanner trades the same hours as the backtest:
-      Asian        00:00 - 04:00 UTC
-      Off-Session  04:00 - 07:00 UTC  (pre-London gap)
+      Asian        00:00 - 05:00 UTC
+      Off-Session  05:00 - 07:00 UTC  (pre-London gap)
       London       07:00 - 11:00 UTC
       Off-Session  11:00 - 12:00 UTC  (London/NY gap)
       New York     12:00 - 17:00 UTC
@@ -333,7 +333,7 @@ def _get_session() -> str:
     # Fri 22:00 UTC -> Sun 21:00 UTC: market closed.
     if (weekday == 4 and hour >= 22) or weekday == 5 or (weekday == 6 and hour < 21):
         return "Off-Session"
-    if 0  <= hour < 4:  return "Asian"
+    if 0  <= hour < 5:  return "Asian"
     if 7  <= hour < 11: return "London"
     if 12 <= hour < 17: return "New York"
     return "Off-Session"
