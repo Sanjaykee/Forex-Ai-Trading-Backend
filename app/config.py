@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 10080
     FRONTEND_URL: str = "http://localhost:5173"
     TELEGRAM_BOT_TOKEN: str = ""
+    TELEGRAM_GROUP_CHAT_ID: str = ""
     GEMINI_API_KEY: str = ""
     CTRADER_CLIENT_ID: str = ""
     CTRADER_CLIENT_SECRET: str = ""

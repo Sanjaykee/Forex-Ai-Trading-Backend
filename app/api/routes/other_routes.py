@@ -84,6 +84,9 @@ def get_settings(db: Session = Depends(get_db), user=Depends(get_current_user)):
         res["has_gemini_key"] = False
     if not res.get("data_source"):
         res["data_source"] = "mt5" if user.mt5_login else ""
+    if (user.role or "").lower() == "admin":
+        grp = crud.get_setting(db, user.id, "telegram_group_chat_id")
+        res["telegram_group_chat_id"] = grp if grp is not None else (_cfg.TELEGRAM_GROUP_CHAT_ID or "")
     model_rows = crud.get_user_strategy_models(db, user.id)
     res["strategy_models"] = [
         {
@@ -109,6 +112,9 @@ def update_settings(data: SettingsUpdate, db: Session = Depends(get_db), user=De
             if u:
                 u.telegram_chat_id = str(value).strip()
                 db.commit()
+        elif key == "telegram_group_chat_id":
+            if (user.role or "").lower() == "admin":
+                crud.upsert_setting(db, user.id, "telegram_group_chat_id", str(value).strip())
         elif key == "strategy_models":
             crud.upsert_user_strategy_models(db, user.id, value)
         else:
@@ -118,7 +124,11 @@ def update_settings(data: SettingsUpdate, db: Session = Depends(get_db), user=De
 @settings_router.post("/telegram/test")
 def test_telegram(data: dict = None, db: Session = Depends(get_db), user=Depends(get_current_user)):
     from app.notifications.telegram_bot import test_telegram_bot
-    chat_id = (data.get("telegram_chat_id") if data else None) or user.telegram_chat_id
+    chat_id = (
+        (data.get("telegram_group_chat_id") if data else None)
+        or (data.get("telegram_chat_id") if data else None)
+        or user.telegram_chat_id
+    )
     return test_telegram_bot(chat_id)
 
 @settings_router.post("/mt5")
