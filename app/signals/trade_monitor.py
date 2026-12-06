@@ -10,9 +10,23 @@ from datetime import datetime
 from app.db.database import SessionLocal
 from app.db import models
 from app.mt5.source_router import get_fetcher
-from app.notifications.telegram_bot import send_trade_closed_alert
+from app.notifications.telegram_bot import send_trade_closed_alert, resolve_group_chat_id
 
 logger = logging.getLogger(__name__)
+_group_closed_keys: set = set()
+
+
+def _notify_closed(db, chat_id: str | None, trade_payload: dict, entry: float):
+    if chat_id:
+        send_trade_closed_alert(chat_id=chat_id, trade=trade_payload)
+    group_cid = resolve_group_chat_id(db)
+    if group_cid and group_cid != chat_id:
+        ckey = (trade_payload["symbol"], trade_payload["direction"], round(entry, 5), trade_payload["result"])
+        if ckey not in _group_closed_keys:
+            if len(_group_closed_keys) > 500:
+                _group_closed_keys.clear()
+            _group_closed_keys.add(ckey)
+            send_trade_closed_alert(chat_id=group_cid, trade=trade_payload)
 
 async def monitor_open_trades_loop():
     """Background task running every 8 seconds to evaluate open trades."""
@@ -82,6 +96,7 @@ async def check_open_trades():
                         ran_away = (bid >= tp) if direction == "BUY" else (ask <= tp)
                         if ran_away and tp > 0:
                             trade.result = "MISSED"
+                            trade.profit_usd = 0.0
                             trade.close_time = datetime.utcnow()
                             db.commit()
                             logger.info(f"[TradeMonitor] Pending limit order #{trade.id} ({symbol}) MISSED: Price reached TP without pulling back to entry.")
@@ -110,20 +125,21 @@ async def check_open_trades():
                     db.commit()
 
                     logger.info(f"[TradeMonitor] Trade #{trade.id} ({symbol}) HIT FULL TP: +${total_profit} USD (+{pips} pips)")
-                    if chat_id:
-                        send_trade_closed_alert(
-                            chat_id=chat_id,
-                            trade={
-                                "symbol": symbol,
-                                "direction": direction,
-                                "entry": entry,
-                                "close_price": current_price,
-                                "profit_usd": total_profit,
-                                "pips": pips,
-                                "result": "WIN",
-                                "ticket": trade.mt5_ticket or str(trade.id),
-                            }
-                        )
+                    _notify_closed(
+                        db,
+                        chat_id,
+                        {
+                            "symbol": symbol,
+                            "direction": direction,
+                            "entry": entry,
+                            "close_price": current_price,
+                            "profit_usd": total_profit,
+                            "pips": pips,
+                            "result": "WIN",
+                            "ticket": trade.mt5_ticket or str(trade.id),
+                        },
+                        entry,
+                    )
                     continue
 
                 # ==============================================================
@@ -142,20 +158,21 @@ async def check_open_trades():
                     db.commit()
 
                     logger.info(f"[TradeMonitor] Trade #{trade.id} ({symbol}) closed at LOSS: ${total_profit}")
-                    if chat_id:
-                        send_trade_closed_alert(
-                            chat_id=chat_id,
-                            trade={
-                                "symbol": symbol,
-                                "direction": direction,
-                                "entry": entry,
-                                "close_price": current_price,
-                                "profit_usd": total_profit,
-                                "pips": pips,
-                                "result": result_status,
-                                "ticket": trade.mt5_ticket or str(trade.id),
-                            }
-                        )
+                    _notify_closed(
+                        db,
+                        chat_id,
+                        {
+                            "symbol": symbol,
+                            "direction": direction,
+                            "entry": entry,
+                            "close_price": current_price,
+                            "profit_usd": total_profit,
+                            "pips": pips,
+                            "result": result_status,
+                            "ticket": trade.mt5_ticket or str(trade.id),
+                        },
+                        entry,
+                    )
                     continue
 
 

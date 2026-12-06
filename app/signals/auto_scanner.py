@@ -34,7 +34,13 @@ from app.risk.position_sizer import (
     calculate_lot_size, enforce_min_sl, get_min_sl_pips, actual_risk_usd,
     get_risk_per_trade, _get_instrument_params,
 )
-from app.notifications.telegram_bot import send_signal_alert, _get_token
+from app.notifications.telegram_bot import (
+    send_signal_alert,
+    send_group_signal_alert,
+    send_missed_trade_alert,
+    resolve_group_chat_id,
+    _get_token,
+)
 from app.mt5.order_manager import place_order
 from app.filters.news_filter import is_news_safe, get_upcoming_news
 from app.config import settings
@@ -615,6 +621,31 @@ def _build_signal_data(user, r: dict, entry_ref: float, sl: float, tp: float,
 
 # -- Manual handler -----------------------------------------------------------
 
+_group_sent_signals: set = set()
+_group_missed_keys: set = set()
+
+
+def _broadcast_group_signal(db, r: dict, entry_ref: float, sl: float, tp: float, rr_ratio: float):
+    group_chat_id = resolve_group_chat_id(db)
+    if not group_chat_id:
+        return
+    sig_key = (r.get("symbol"), r.get("direction"), str(r.get("m3_ts") or r.get("timestamp") or round(entry_ref, 5)))
+    if sig_key in _group_sent_signals:
+        return
+    if len(_group_sent_signals) > 500:
+        _group_sent_signals.clear()
+    _group_sent_signals.add(sig_key)
+
+    payload = dict(r)
+    payload.update({
+        "entry_price": entry_ref,
+        "stop_loss":   sl,
+        "take_profit": tp,
+        "rr_ratio":    "1:%.2f" % rr_ratio,
+    })
+    send_group_signal_alert(group_chat_id, payload)
+
+
 def _handle_manual(db, user, r: dict, entry_ref: float, sl: float, tp: float,
                    lot: float, risk_usd: float, rr_ratio: float,
                    spread_pips: float = None):
@@ -628,6 +659,7 @@ def _handle_manual(db, user, r: dict, entry_ref: float, sl: float, tp: float,
         "rr_ratio": "1:%.2f" % rr_ratio, "lot_size": lot, "take_profit": tp,
     })
     send_signal_alert(user.telegram_chat_id, alert_payload)
+    _broadcast_group_signal(db, r, entry_ref, sl, tp, rr_ratio)
     logger.info("[VariantC] %s %s MANUAL signal saved id=%d lot=%.4f",
                 r["symbol"], r["direction"], saved.id, lot)
 
@@ -889,11 +921,31 @@ async def pending_limit_monitor():
                         result = cancel_pending_order(ticket, symbol, direction)
                         if result.get("success"):
                             trade.result = "CANCELLED"
+                            trade.profit_usd = 0.0
                             db.commit()
                             logger.info(
                                 "[PendingMonitor] %s %s ticket=%s CANCELLED — %s",
                                 symbol, direction, ticket, cancel_reason,
                             )
+                            trade_info = {
+                                "symbol": symbol,
+                                "direction": direction,
+                                "entry": entry,
+                                "sl": sl,
+                                "tp": tp,
+                            }
+                            owner = db.query(models.User).filter(models.User.id == trade.user_id).first()
+                            owner_cid = owner.telegram_chat_id if owner else None
+                            if owner_cid:
+                                send_missed_trade_alert(owner_cid, trade_info, cancel_reason)
+                            group_cid = resolve_group_chat_id(db)
+                            if group_cid and group_cid != owner_cid:
+                                mkey = (symbol, direction, round(entry, 5), str(trade.open_time or ""))
+                                if mkey not in _group_missed_keys:
+                                    if len(_group_missed_keys) > 500:
+                                        _group_missed_keys.clear()
+                                    _group_missed_keys.add(mkey)
+                                    send_missed_trade_alert(group_cid, trade_info, cancel_reason)
                         else:
                             logger.warning(
                                 "[PendingMonitor] %s ticket=%s cancel FAILED: %s",
@@ -1186,6 +1238,7 @@ async def auto_scan_loop():
                                             db, user, r, effective_entry, sl_with_slip, tp,
                                             lot, trade_risk_usd, rr_ratio, fixed_spread_pips,
                                         )
+                                    _broadcast_group_signal(db, r, effective_entry, sl_with_slip, tp, rr_ratio)
                                     _record_api_success()
                                 except Exception as api_err:
                                     _record_api_failure("place_order/%s" % symbol, api_err)

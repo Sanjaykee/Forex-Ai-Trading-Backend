@@ -109,6 +109,99 @@ def send_signal_alert(chat_id: str, signal: dict) -> bool:
         logger.error(f"Failed to send Telegram alert: {e}")
         return False
 
+
+def resolve_group_chat_id(db=None) -> str:
+    """Return configured Telegram Group Chat ID from .env or Admin Settings."""
+    env_gid = (settings.TELEGRAM_GROUP_CHAT_ID or "").strip()
+    if env_gid:
+        return env_gid
+    if db is not None:
+        try:
+            from app.db import models
+            row = (
+                db.query(models.Settings)
+                .join(models.User, models.User.id == models.Settings.user_id)
+                .filter(
+                    models.Settings.key == "telegram_group_chat_id",
+                    models.Settings.value.isnot(None),
+                    models.Settings.value != "",
+                )
+                .order_by(models.User.id.asc())
+                .first()
+            )
+            if row and row.value:
+                return str(row.value).strip()
+        except Exception as e:
+            logger.debug(f"resolve_group_chat_id DB lookup failed: {e}")
+    return ""
+
+
+def send_group_signal_alert(chat_id: str, signal: dict) -> bool:
+    """Broadcast a clean Signal-Only alert to a Telegram Group (no Approve/Reject buttons)."""
+    token = _get_token()
+    if not chat_id or not token:
+        return False
+
+    direction = signal.get("direction", "BUY")
+    direction_emoji = "🟢 *BUY*" if direction == "BUY" else "🔴 *SELL*"
+    raw_score = signal.get("score", 0)
+    tier_label = signal.get("model_display_name") or (
+        "U6 SNIPER" if signal.get("is_sniper") else "U1 STANDARD"
+    )
+    text = f"""
+📢 *FOREXAI SIGNAL ALERT*
+
+*Pair:* `{signal.get('symbol')}`  |  *Direction:* {direction_emoji}
+*Tier:* {tier_label}  |  *Session:* {signal.get('session', '?')}
+
+*Entry:* `{signal.get('entry_price')}`
+*Stop Loss:* `{signal.get('stop_loss')}`
+*Take Profit:* `{signal.get('take_profit')}`
+*Target RR:* {signal.get('rr_ratio', '1:2.0')}  |  *Score:* {raw_score}/14
+
+_Signal-only group broadcast. Manage execution from your personal account._
+""".strip()
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    try:
+        resp = requests.post(
+            url,
+            json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"},
+            timeout=6,
+        )
+        return resp.status_code == 200
+    except Exception as e:
+        logger.error(f"Failed to send Telegram group signal alert: {e}")
+        return False
+
+
+def send_missed_trade_alert(chat_id: str, trade: dict, reason: str = "") -> bool:
+    """Notify user/group when a pending LIMIT order is cancelled before fill (e.g., hit TP without retest)."""
+    token = _get_token()
+    if not chat_id or not token:
+        return False
+
+    direction_emoji = "📈" if trade.get("direction") == "BUY" else "📉"
+    text = f"""
+⚠️ *MISSED / CANCELLED TRADE*
+
+*Pair:* `{trade.get('symbol')}`  |  *Direction:* {direction_emoji} *{trade.get('direction')}*
+*Entry Limit:* `{trade.get('entry')}`
+*SL:* `{trade.get('sl')}`  |  *TP:* `{trade.get('tp')}`
+
+*Reason:* {reason or 'Pending order cancelled before entry fill.'}
+""".strip()
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    try:
+        resp = requests.post(
+            url,
+            json={"chat_id": chat_id, "text": text, "parse_mode": "Markdown"},
+            timeout=6,
+        )
+        return resp.status_code == 200
+    except Exception as e:
+        logger.error(f"Failed to send missed trade alert: {e}")
+        return False
+
 def send_tp1_alert(chat_id: str, trade: dict) -> bool:
     """Alert user that Milestone 1 (TP1) has been reached and SL is moved to Breakeven."""
     token = _get_token()

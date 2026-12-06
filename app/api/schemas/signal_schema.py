@@ -109,7 +109,8 @@ class SettingsUpdate(BaseModel):
     telegram_alerts:   Optional[bool]  = None
     data_source:       Optional[str]   = None
     execution_mode:    Optional[str]   = None
-    gemini_api_key:    Optional[str]   = None
-    telegram_chat_id:  Optional[str]   = None
-    pairs:             Optional[List[str]] = None
+    gemini_api_key:        Optional[str]   = None
+    telegram_chat_id:      Optional[str]   = None
+    telegram_group_chat_id: Optional[str]  = None
+    pairs:                 Optional[List[str]] = None
     strategy_models:   Optional[List[StrategyModelConfigItem]] = None
