@@ -17,4 +17,12 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     user = crud.get_user_by_id(db, user_id)
     if not user:
         raise HTTPException(401, "User not found")
+    if not user.is_active:
+        raise HTTPException(403, "Account is disabled. Contact admin.")
     return user
+
+
+def get_current_admin(current_user=Depends(get_current_user)):
+    if (current_user.role or "").lower() != "admin":
+        raise HTTPException(403, "Admin access required")
+    return current_user

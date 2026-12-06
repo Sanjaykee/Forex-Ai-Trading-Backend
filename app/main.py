@@ -1,7 +1,9 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from app.db.database import Base, engine, sync_table_columns
+from app.db.database import Base, engine, sync_table_columns, SessionLocal
+from app.db import crud
 from app.api.routes.auth        import router as auth_router
+from app.api.routes.admin       import router as admin_router
 from app.api.routes.signals     import router as signals_router
 from app.api.routes.other_routes import (
     trades_router, performance_router,
@@ -13,11 +15,16 @@ from app.config import settings
 from app.core.logger import get_logger
 logger = get_logger(__name__)
 
-# Create tables and sync schema columns
+# Create tables, sync schema columns, and seed default admin
 try:
     Base.metadata.create_all(bind=engine)
     sync_table_columns()
-    logger.info("Database tables and columns synced successfully")
+    _db = SessionLocal()
+    try:
+        crud.seed_default_admin(_db)
+    finally:
+        _db.close()
+    logger.info("Database tables, columns, and default admin synced successfully")
 except Exception as e:
     logger.warning(f"Database connection issue on startup: {e}")
 
@@ -38,6 +45,7 @@ app.add_middleware(
 )
 
 app.include_router(auth_router)
+app.include_router(admin_router)
 app.include_router(signals_router)
 app.include_router(trades_router)
 app.include_router(performance_router)

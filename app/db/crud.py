@@ -1,8 +1,12 @@
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 from app.db import models
 import bcrypt
 from passlib.context import CryptContext
 from datetime import datetime
+
+DEFAULT_ADMIN_EMAIL = "sanjaykee79@gmail.com"
+DEFAULT_ADMIN_NAME = "Sanjay (Admin)"
 
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -16,16 +20,24 @@ def hash_password(password: str) -> str:
 
 # --- Users ---
 def get_user_by_email(db: Session, email: str):
-    return db.query(models.User).filter(models.User.email == email).first()
+    clean = (email or "").strip().lower()
+    return db.query(models.User).filter(func.lower(models.User.email) == clean).first()
 
 def get_user_by_id(db: Session, user_id: int):
     return db.query(models.User).filter(models.User.id == user_id).first()
 
-def create_user(db: Session, email: str, password: str, full_name: str):
+def get_all_users(db: Session):
+    return db.query(models.User).order_by(models.User.id.asc()).all()
+
+def create_user(db: Session, email: str, password: str, full_name: str, role: str = "user", mobile_number: str = None):
     user = models.User(
-        email=email,
+        email=(email or "").strip().lower(),
         password_hash=hash_password(password),
-        full_name=full_name
+        full_name=full_name,
+        mobile_number=mobile_number,
+        role=role,
+        is_password_set=True,
+        is_active=True,
     )
     db.add(user)
     db.commit()
@@ -34,6 +46,91 @@ def create_user(db: Session, email: str, password: str, full_name: str):
     db.add(sub)
     db.commit()
     return user
+
+def create_invited_user(db: Session, email: str, full_name: str, mobile_number: str = None, role: str = "user"):
+    """Create a pre-approved user without a password so they can set it on first login."""
+    user = models.User(
+        email=(email or "").strip().lower(),
+        password_hash="",
+        full_name=(full_name or "").strip(),
+        mobile_number=(mobile_number or "").strip() or None,
+        role=role,
+        is_password_set=False,
+        is_active=True,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    sub = models.Subscription(user_id=user.id, plan="free", status="active")
+    db.add(sub)
+    db.commit()
+    return user
+
+def set_user_password(db: Session, user: models.User, password: str):
+    user.password_hash = hash_password(password)
+    user.is_password_set = True
+    db.commit()
+    db.refresh(user)
+    return user
+
+def reset_user_password(db: Session, user: models.User):
+    user.password_hash = ""
+    user.is_password_set = False
+    db.commit()
+    db.refresh(user)
+    return user
+
+def toggle_user_active(db: Session, user: models.User, is_active: bool):
+    user.is_active = bool(is_active)
+    db.commit()
+    db.refresh(user)
+    return user
+
+def update_user_details(db: Session, user: models.User, email: str, full_name: str, mobile_number: str | None = None):
+    user.email = (email or "").strip().lower()
+    user.full_name = (full_name or "").strip()
+    user.mobile_number = (mobile_number or "").strip() or None
+    db.commit()
+    db.refresh(user)
+    return user
+
+def hard_delete_user(db: Session, user: models.User):
+    uid = user.id
+    for model_cls in (
+        models.Trade,
+        models.PaperTrade,
+        models.Signal,
+        models.Performance,
+        models.Settings,
+        models.Payment,
+        models.Subscription,
+        models.UserStrategyModel,
+    ):
+        db.query(model_cls).filter(model_cls.user_id == uid).delete(synchronize_session=False)
+    db.delete(user)
+    db.commit()
+
+def seed_default_admin(db: Session):
+    """Backfill legacy users and ensure DEFAULT_ADMIN_EMAIL exists as admin."""
+    for u in db.query(models.User).filter(models.User.is_password_set.is_(None)).all():
+        u.is_password_set = bool(u.password_hash)
+        if not u.role:
+            u.role = "user"
+    db.commit()
+
+    admin = get_user_by_email(db, DEFAULT_ADMIN_EMAIL)
+    if not admin:
+        admin = create_invited_user(
+            db,
+            email=DEFAULT_ADMIN_EMAIL,
+            full_name=DEFAULT_ADMIN_NAME,
+            mobile_number=None,
+            role="admin",
+        )
+    elif admin.role != "admin":
+        admin.role = "admin"
+        db.commit()
+    return admin
 
 def verify_password(plain: str, hashed: str) -> bool:
     try:

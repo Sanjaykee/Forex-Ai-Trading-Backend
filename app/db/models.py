@@ -7,8 +7,11 @@ class User(Base):
     __tablename__ = "users"
     id              = Column(Integer, primary_key=True, index=True)
     email           = Column(String, unique=True, index=True, nullable=False)
-    password_hash   = Column(String, nullable=False)
+    password_hash   = Column(String, nullable=True, default="")
     full_name       = Column(String)
+    mobile_number   = Column(String)
+    role            = Column(String, default="user")
+    is_password_set = Column(Boolean, default=False)
     telegram_chat_id= Column(String)
     mt5_login           = Column(String)
     mt5_password        = Column(String)

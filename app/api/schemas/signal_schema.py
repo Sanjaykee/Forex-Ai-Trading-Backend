@@ -3,13 +3,32 @@ from typing import Optional, List
 from datetime import datetime
 
 class UserRegister(BaseModel):
-    email:     str
-    password:  str
-    full_name: str
+    email:         str
+    password:      str
+    full_name:     Optional[str] = ""
+    mobile_number: Optional[str] = None
 
 class UserLogin(BaseModel):
     email:    str
     password: str
+
+class EmailCheckRequest(BaseModel):
+    email: str
+
+class SetPasswordRequest(BaseModel):
+    email:         str
+    password:      str
+    mobile_number: Optional[str] = None
+
+class AdminCreateUser(BaseModel):
+    email:         str
+    full_name:     str
+    mobile_number: str
+
+class AdminUpdateUser(BaseModel):
+    email:         str
+    full_name:     str
+    mobile_number: Optional[str] = None
 
 class MT5Setup(BaseModel):
     mt5_login:    str
