@@ -901,7 +901,7 @@ async def pending_limit_monitor():
 
                     # TTL Rule: Expire pending limit orders older than 6 hours
                     if trade.open_time:
-                        elapsed_s = (_dt.utcnow() - trade.open_time).total_seconds()
+                        elapsed_s = (_dt.utcnow() - _to_naive_utc_ts(trade.open_time).to_pydatetime()).total_seconds()
                         if elapsed_s > 6 * 3600:
                             cancel_reason = "order TTL expired (> 6.0 hours unfilled, elapsed=%.1fh)" % (elapsed_s / 3600.0)
 
@@ -968,8 +968,16 @@ async def pending_limit_monitor():
 # last_scanned_m5_time: tracks which M5 candles have already been evaluated so
 #                       each cycle only replays candles that closed since last scan.
 _pd = pd
-_pair_last_exit_time:    dict = {}   # {symbol: _pd.Timestamp}
+_pair_last_exit_time:    dict = {}   # {symbol: _pd.Timestamp (tz-naive UTC)}
 _pair_last_scanned_m5:   dict = {}   # {symbol: _pd.Timestamp | None}
+
+
+def _to_naive_utc_ts(val) -> "_pd.Timestamp":
+    """Normalize any datetime/Timestamp (naive or tz-aware) to tz-naive UTC Timestamp."""
+    ts = _pd.Timestamp(val)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    return ts
 
 
 def _get_pair_last_exit(symbol: str):
@@ -987,8 +995,7 @@ def _update_pair_last_exit(db, user_id: int, symbol: str) -> None:
         models.Trade.result.in_(["WIN", "LOSS"]),
     ).order_by(models.Trade.open_time.desc()).first()
     if last_trade and last_trade.close_time:
-        ts = _pd.Timestamp(last_trade.close_time)
-        _pair_last_exit_time[symbol] = ts
+        _pair_last_exit_time[symbol] = _to_naive_utc_ts(last_trade.close_time)
 
 
 # -- Main scan loop -----------------------------------------------------------
@@ -1047,7 +1054,7 @@ async def auto_scan_loop():
                 # Update last_scanned_m5_time to the last M5 candle evaluated
                 last_m5_ts = pair_signals[-1].get("m5_candle_time")
                 if last_m5_ts is not None:
-                    _pair_last_scanned_m5[symbol] = last_m5_ts
+                    _pair_last_scanned_m5[symbol] = _to_naive_utc_ts(last_m5_ts)
 
                 for user in users:
                     if _api_health["paused"]:
@@ -1101,8 +1108,8 @@ async def auto_scan_loop():
                         # ── Sequencing gate: backtest `if t_m5 <= last_exit_time: continue` ──
                         last_exit = _pair_last_exit_time.get(symbol)
                         if last_exit is not None and m5_candle_time is not None:
-                            m5_ts = _pd.Timestamp(m5_candle_time)
-                            if m5_ts <= last_exit:
+                            m5_ts = _to_naive_utc_ts(m5_candle_time)
+                            if m5_ts <= _to_naive_utc_ts(last_exit):
                                 logger.debug(
                                     "[VariantC] %s M5[%s] skipped — before last exit %s",
                                     symbol, m5_ts, last_exit,
