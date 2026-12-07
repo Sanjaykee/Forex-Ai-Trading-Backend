@@ -81,7 +81,11 @@ def test_validate_session_asian():
 
 
 def test_validate_session_off():
-    dt = datetime(2024, 1, 15, 5, 30, tzinfo=timezone.utc)
+    # Asian (0-6), London (6-12), New York (12-17) are active; 18:30 UTC is off-session
+    assert validate_session(pd.Timestamp(datetime(2024, 1, 15, 5, 30, tzinfo=timezone.utc))) == (True, "Asian")
+    assert validate_session(pd.Timestamp(datetime(2024, 1, 15, 6, 30, tzinfo=timezone.utc))) == (True, "London")
+    assert validate_session(pd.Timestamp(datetime(2024, 1, 15, 11, 30, tzinfo=timezone.utc))) == (True, "London")
+    dt = datetime(2024, 1, 15, 18, 30, tzinfo=timezone.utc)
     valid, name = validate_session(pd.Timestamp(dt))
     assert valid is False
 
@@ -404,21 +408,28 @@ def test_option_b_excludes_audusd_and_gbpjpy():
 
     from app.analysis.smc.mtf_strategy import (
         SNIPER_ONLY_PAIRS, SNIPER_PAIRS, LONDON_ONLY_U1_PAIRS, NO_ASIAN_FADE_PAIRS,
-        U1_D1_ADX_MIN, U1_RR_TARGET, U1_BLOCKED_SESSIONS, U1_NY_ALLOWED_HOURS_UTC,
+        ASIAN_FADE_ALLOWED_PAIRS, NO_ASIAN_FADE_SELL_ONLY_PAIRS,
+        U6_EXCLUDED_LIQUIDITY_TYPES, U6_EXCLUDED_LOCATIONS, U1_EXCLUDED_LOCATIONS,
+        U1_D1_ADX_MIN, U1_RR_TARGET, U1_BLOCKED_SESSIONS, ALLOWED_SESSIONS,
         _apply_u1_rr, _u1_d1_adx_min,
     )
-    assert "EURCAD" in SNIPER_ONLY_PAIRS
-    assert "EURCAD" in SNIPER_PAIRS
-    assert LONDON_ONLY_U1_PAIRS == {"EURAUD", "CHFJPY"}
-    assert not (LONDON_ONLY_U1_PAIRS & SNIPER_PAIRS)
-    assert {"EURUSD", "EURCAD", "EURAUD", "CHFJPY"}.issubset(NO_ASIAN_FADE_PAIRS)
+    assert SNIPER_ONLY_PAIRS == {"EURCAD", "EURUSD", "EURJPY"}
+    assert SNIPER_ONLY_PAIRS.issubset(SNIPER_PAIRS)
+    assert LONDON_ONLY_U1_PAIRS == set()
+    assert ASIAN_FADE_ALLOWED_PAIRS == {"EURGBP", "EURCHF", "GBPUSD"}
+    assert NO_ASIAN_FADE_SELL_ONLY_PAIRS == {"GBPUSD"}
+    assert {"EURUSD", "EURCAD", "EURAUD", "CHFJPY", "USDCAD", "USDCHF", "EURJPY"}.issubset(NO_ASIAN_FADE_PAIRS)
+    assert "Major M5 Swing Low (SSL)" in U6_EXCLUDED_LIQUIDITY_TYPES
+    assert "M15 Swing Low (SSL)" in U6_EXCLUDED_LIQUIDITY_TYPES
+    assert U6_EXCLUDED_LOCATIONS == {"DEEP PREMIUM", "DEEP DISCOUNT"}
+    assert U1_EXCLUDED_LOCATIONS == {"DEEP DISCOUNT"}
     assert U1_D1_ADX_MIN == 18.0
-    assert _u1_d1_adx_min("EURGBP") == 14.0
-    assert _u1_d1_adx_min("EURCHF") == 14.0
+    assert _u1_d1_adx_min("EURGBP") == 15.0
+    assert _u1_d1_adx_min("EURCHF") == 18.0
     assert _u1_d1_adx_min("EURJPY") == 18.0
     assert U1_RR_TARGET == 2.0
-    assert U1_BLOCKED_SESSIONS == {"New York"}
-    assert U1_NY_ALLOWED_HOURS_UTC == {12}
+    assert U1_BLOCKED_SESSIONS == set()
+    assert ALLOWED_SESSIONS == {"Asian": (0, 6), "London": (6, 12), "New York": (12, 17)}
     assert validate_session(pd.Timestamp("2026-07-15 04:30:00")) == (True, "Asian")
 
     buy_setup = {"direction": "BUY", "entry_price": 1.1000, "stop_loss": 1.0990, "rr_val": 2.5}
@@ -430,3 +441,25 @@ def test_option_b_excludes_audusd_and_gbpjpy():
     _apply_u1_rr(sell_setup)
     assert sell_setup["rr_val"] == 2.0
     assert sell_setup["take_profit"] == 1.0980
+
+
+def test_h1_ema_fallback_in_get_m15_bias():
+    # Construct 60 H1 bars with an upward drift plus small swing zig-zags so
+    # strict 2-HH+HL swing check alone might conflict, yet close > EMA20 > EMA50 holds.
+    n = 60
+    times = pd.date_range("2026-06-01 00:00", periods=n, freq="1h")
+    base = 1.1000 + np.arange(n) * 0.0003
+    # Add alternating pullback ripple in last 20 bars while ending strongly up
+    ripple = np.where(np.arange(n) % 5 == 0, -0.0005, 0.0)
+    closes = base + ripple
+    closes[-1] = base[-1] + 0.0020
+    df = pd.DataFrame({
+        "time": times,
+        "open": closes - 0.0001,
+        "high": closes + 0.0004,
+        "low": closes - 0.0004,
+        "close": closes,
+    })
+    res = get_m15_bias(df)
+    assert res["bias"] == "BULLISH"
+    assert res["is_valid"] is True

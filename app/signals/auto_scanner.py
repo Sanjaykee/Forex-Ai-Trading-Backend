@@ -323,25 +323,25 @@ def _get_wait_seconds() -> int:
 def _get_session() -> str:
     """Return the trading session label for the current UTC hour.
 
-    Mirrors ALLOWED_SESSIONS in app/analysis/smc/mtf_strategy.py exactly so
-    the live scanner trades the same hours as the backtest:
-      Asian        00:00 - 05:00 UTC
-      Off-Session  05:00 - 07:00 UTC  (pre-London gap)
-      London       07:00 - 11:00 UTC
-      Off-Session  11:00 - 12:00 UTC  (London/NY gap)
+    Mirrors ALLOWED_SESSIONS in app/analysis/smc/mtf_strategy.py dynamically so
+    the live scanner always trades the exact same hours as the backtest:
+      Asian        00:00 - 06:00 UTC
+      London       06:00 - 12:00 UTC
       New York     12:00 - 17:00 UTC
       Off-Session  17:00 - 24:00 UTC  (post-NY)
     Weekend guard: Fri 22:00 -> Sun 21:00 UTC market is closed.
     """
+    from app.analysis.smc.mtf_strategy import ALLOWED_SESSIONS
+
     now     = datetime.now(timezone.utc)
     weekday = now.weekday()
     hour    = now.hour
     # Fri 22:00 UTC -> Sun 21:00 UTC: market closed.
     if (weekday == 4 and hour >= 22) or weekday == 5 or (weekday == 6 and hour < 21):
         return "Off-Session"
-    if 0  <= hour < 5:  return "Asian"
-    if 7  <= hour < 11: return "London"
-    if 12 <= hour < 17: return "New York"
+    for name, (start_h, end_h) in ALLOWED_SESSIONS.items():
+        if start_h <= hour < end_h:
+            return name
     return "Off-Session"
 
 
