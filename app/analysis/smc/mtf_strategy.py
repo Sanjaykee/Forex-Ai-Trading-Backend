@@ -1581,17 +1581,18 @@ def run_mtf_smc_backtest(
     ) if apply_daily_protection else None
 
     last_exit_time  = pd.Timestamp.min
+    last_open_time  = pd.Timestamp.min
     seen_entry_times: set = set()   # dedup: same entry_time = same M3 candle
 
     for idx in test_indices:
         candle_m5 = df5.iloc[idx]
         t_m5 = candle_m5['time']
 
-        # Unlock 1-trade lockout: allow concurrent/fresh setups after 4 hours (14,400s)
-        # Even if a previous trade is running, don't stay completely locked out for 14+ hours
+        # Unlock 1-trade lockout: allow concurrent/fresh setups only after 4 hours from last open
+        # (mirrors live _is_duplicate: age_s < 4 * 3600 from open_time).
         if t_m5 <= last_exit_time:
-            time_since_open_s = (pd.to_datetime(t_m5) - pd.to_datetime(last_exit_time)).total_seconds()
-            if abs(time_since_open_s) < 4 * 3600:
+            time_since_open_s = (pd.to_datetime(t_m5) - pd.to_datetime(last_open_time)).total_seconds()
+            if time_since_open_s < 4 * 3600:
                 continue
 
         trade_date = t_m5.date()
@@ -1776,6 +1777,7 @@ def run_mtf_smc_backtest(
             continue
 
         last_exit_time = exit_time
+        last_open_time = signal_time
         if protector:
             protector.record_trade(outcome, r_multiple)
 
