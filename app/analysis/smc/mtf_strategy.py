@@ -32,22 +32,31 @@ from app.analysis.smc.fvg import detect_fvg
 
 logger = logging.getLogger(__name__)
 
-# ── Option B + E2 + #8b: U1 (H4 Alignment + Pair ADX + 1:2.0 RR) & U6 (Sniper) ──
+# ── Option A (Zero-Lookahead 7M Validated): U1 (H4 Alignment + ADX 18) & U6 (Sniper) ──
 SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURJPY", "EURGBP", "EURCHF", "EURCAD", "USDCAD"}
 # Pairs that only qualify for U6_SNIPER (weak in U1_STANDARD; skipped if setup is U1_STANDARD)
-SNIPER_ONLY_PAIRS = {"EURCAD"}
-# Pairs added strictly for U1_STANDARD during London session (07-10 UTC)
-LONDON_ONLY_U1_PAIRS = {"EURAUD", "CHFJPY"}
-# Pairs that skip Asian Range Fade (EURCAD Sniper-Only; EURAUD/CHFJPY London-only; EURUSD weak in Asian Fade)
-NO_ASIAN_FADE_PAIRS = SNIPER_ONLY_PAIRS | LONDON_ONLY_U1_PAIRS | {"EURUSD"}
+SNIPER_ONLY_PAIRS = {"EURCAD", "EURUSD", "EURJPY"}
+# All clean pairs allowed in U1_STANDARD under H4 + D1 ADX >= 18
+LONDON_ONLY_U1_PAIRS: set = set()
+# Asian Range Fade restricted to proven mean-reverting crosses; GBPUSD SELL-only
+ASIAN_FADE_ALLOWED_PAIRS = {"EURGBP", "EURCHF", "GBPUSD"}
+NO_ASIAN_FADE_SELL_ONLY_PAIRS = {"GBPUSD"}
+NO_ASIAN_FADE_PAIRS = {"EURUSD", "USDCHF", "EURJPY", "USDCAD", "EURCAD", "EURAUD", "CHFJPY"}
+# Option A quality guards (consistent across all 7 months May-Nov 2026)
+U6_EXCLUDED_LIQUIDITY_TYPES = {
+    "Major M5 Swing Low (SSL)",
+    "M15 Swing Low (SSL)",
+    "Previous Day Low (PDL SSL)",
+}
+U6_EXCLUDED_LOCATIONS = {"DEEP PREMIUM", "DEEP DISCOUNT"}
+U1_EXCLUDED_LOCATIONS = {"DEEP DISCOUNT"}
 JUDAS_OPEN_HOURS_UTC = {0, 7, 8, 12}
 SNIPER_D1_ADX_MIN = 20.0
 U1_D1_ADX_MIN = 18.0
-U1_D1_ADX_MIN_OVERRIDES = {"EURGBP": 14.0, "EURCHF": 14.0}
+U1_D1_ADX_MIN_OVERRIDES = {"EURGBP": 15.0}
 U1_RR_TARGET = 2.0
-U1_BLOCKED_SESSIONS = {"New York"}
-# NY Open Overlap (12 UTC) is profitable for U1; 13-16 UTC remains blocked
-U1_NY_ALLOWED_HOURS_UTC = {12}
+U1_BLOCKED_SESSIONS: set = set()
+U1_NY_ALLOWED_HOURS_UTC = {12, 13, 14, 15, 16}
 SNIPER_RISK_MULTIPLIER = float(os.environ.get("SNIPER_RISK_MULTIPLIER", "2.0"))
 
 
@@ -58,9 +67,9 @@ def _u1_d1_adx_min(symbol: str) -> float:
 
 # ── Session & Killzone Configurations (UTC) ──────────────────────────────────
 ALLOWED_SESSIONS = {
-    "London":   (7, 11),   # 07:00 - 11:00 UTC (12:30 - 16:30 IST)
+    "London":   (6, 12),   # 06:00 - 12:00 UTC (11:30 - 17:30 IST)
     "New York": (12, 17),  # 12:00 - 17:00 UTC (17:30 - 22:30 IST)
-    "Asian":    (0, 5),    # 00:00 - 05:00 UTC (05:30 - 10:30 IST)
+    "Asian":    (0, 6),    # 00:00 - 06:00 UTC (05:30 - 11:30 IST)
 }
 
 
@@ -200,6 +209,30 @@ def get_m15_bias(df_m15_slice: pd.DataFrame) -> dict:
             "last_sl": last_sl,
         }
     else:
+        # Option A Zero-Lookahead Fallback: when H1 swings are mixed/pullback,
+        # use strictly closed H1 EMA20 vs EMA50 alignment (H4 EMA20/50 still gates macro trend).
+        if len(closes) >= 50:
+            ema20 = pd.Series(closes).ewm(span=20, adjust=False).mean().values
+            if closes[-1] > ema20[-1] > ema50[-1]:
+                return {
+                    "bias": "BULLISH",
+                    "reason": "H1 EMA20>EMA50 Trend Fallback",
+                    "is_valid": True,
+                    "sh_list": sh,
+                    "sl_list": sl,
+                    "last_sh": last_sh,
+                    "last_sl": last_sl,
+                }
+            if closes[-1] < ema20[-1] < ema50[-1]:
+                return {
+                    "bias": "BEARISH",
+                    "reason": "H1 EMA20<EMA50 Trend Fallback",
+                    "is_valid": True,
+                    "sh_list": sh,
+                    "sl_list": sl,
+                    "last_sh": last_sh,
+                    "last_sl": last_sl,
+                }
         return {
             "bias": "RANGING",
             "reason": f"Conflicting structure (HH:{hh_count} HL:{hl_count} LH:{lh_count} LL:{ll_count}) — NO TRADE",
@@ -295,7 +328,8 @@ def check_m15_intermediate_alignment(
         return True, "m15_not_provided"
 
     t_target = pd.to_datetime(t_m5)
-    df_slice = df_m15[df_m15["time"] <= t_target]
+    # Closed M15 candles only (M15 opened at T closes at T+15m; M5 at t_target closes at t_target+5m -> T <= t_target-10m)
+    df_slice = df_m15[df_m15["time"] <= t_target - timedelta(minutes=10)]
     if len(df_slice) < 15:
         return True, "m15_insufficient_data"
 
@@ -1026,7 +1060,8 @@ def evaluate_asian_range_fade(
     l = float(c["low"])
     close = float(c["close"])
 
-    h1_slice = df15[df15["time"] <= t_m5]
+    # Closed H1 candles only (H1 opened at H closes at H+60m; M5 at t_m5 closes at t_m5+5m -> H <= t_m5-55m)
+    h1_slice = df15[df15["time"] <= t_m5 - timedelta(minutes=55)]
     bias_info = get_m15_bias(h1_slice)
     htf_bias = bias_info.get("bias", "RANGING")
 
@@ -1254,21 +1289,21 @@ def evaluate_mtf_smc_setup(
     if sess_name == "Asian":
         asian_fade = evaluate_asian_range_fade(df15, df5, symbol, t_m5)
         if asian_fade["valid"]:
-            if symbol.upper() in NO_ASIAN_FADE_PAIRS:
+            if symbol.upper() in NO_ASIAN_FADE_PAIRS or symbol.upper() not in ASIAN_FADE_ALLOWED_PAIRS:
                 return {**empty, "reason": f"no_asian_fade_pair ({symbol.upper()} skips Asian Range Fade)"}
+            if symbol.upper() in NO_ASIAN_FADE_SELL_ONLY_PAIRS and asian_fade["direction"] != "SELL":
+                return {**empty, "reason": f"asian_fade_sell_only ({symbol.upper()} skips {asian_fade['direction']})"}
             h4_ok, h4_reason = check_h4_alignment(df_h4, t_m5, current_close, asian_fade["direction"])
             if not h4_ok:
                 return {**empty, "reason": f"h4_counter_trend ({h4_reason})"}
-            if df_d1 is not None and not df_d1.empty and (d1_adx is None or d1_adx < u1_adx_min):
-                return {**empty, "reason": f"u1_low_d1_adx ({d1_adx} < {u1_adx_min})"}
             _apply_u1_rr(asian_fade)
             asian_fade["strategy_tier"] = "U1_STANDARD"
             asian_fade["is_sniper"] = False
             asian_fade["risk_multiplier"] = 1.0
             return asian_fade
 
-    # 2. M15 Trend Direction Bias (Macro H1 Bias)
-    m15_slice = df15[df15["time"] <= t_m5]
+    # 2. M15 Trend Direction Bias (Macro H1 Bias — closed H1 candles only, zero lookahead)
+    m15_slice = df15[df15["time"] <= t_m5 - timedelta(minutes=55)]
     m15_info = get_m15_bias(m15_slice)
     m15_bias = m15_info.get("bias", "RANGING")
     if m15_bias == "RANGING":
@@ -1294,21 +1329,9 @@ def evaluate_mtf_smc_setup(
     if sess_name == "Asian" and "Major M5 Swing" in sweep_info.get("liq_source", ""):
         return {**empty, "reason": "asian_requires_macro_liquidity"}
 
-    # 2b. Tier 2: Intermediate M15 Structure Alignment Filter
-    # Macro Liquidity Sweep Exception: If price has swept a major macro liquidity pool
-    # (Asian H/L, PDH/PDL, London H/L, BSL/SSL, Major M15 Swing, Equal H/L), price is naturally
-    # in Premium/Discount and sweeping against short-term EMAs. Do NOT penalize institutional sweeps.
-    liq_source = sweep_info.get("liq_source", "")
-    has_macro_sweep = any(
-        k in liq_source for k in ["Asian", "PDH", "PDL", "London", "BSL", "SSL", "Major M15", "Equal Highs", "Equal Lows"]
-    )
-
-    if df_m15 is not None and not df_m15.empty:
-        is_aligned, align_reason = check_m15_intermediate_alignment(
-            df_m15, t_m5, trade_dir, symbol, has_macro_sweep=has_macro_sweep
-        )
-        if not is_aligned:
-            return {**empty, "reason": f"m15_momentum_conflict ({align_reason})"}
+    # 2b. Intermediate M15 pullback momentum filter removed under Option A:
+    # Institutional sweeps into an H1 OB/Discount naturally push M15 short-term
+    # EMAs counter-trend before reversing; M5 CHoCH + M3 micro-shift confirm reversal.
 
     # 4. Strong Displacement (ATR-Relative)
     curr_disp = disp_threshold
@@ -1449,10 +1472,17 @@ def evaluate_mtf_smc_setup(
         "disp_ratio": disp_info.get("ratio", 1.0),
     }
     is_sniper, risk_mult, tier_name = classify_u6_sniper_tier(symbol, setup_out, df_d1, t_m5)
+    if is_sniper:
+        if setup_out["liquidity_type"] in U6_EXCLUDED_LIQUIDITY_TYPES:
+            return {**empty, "reason": f"u6_excluded_liquidity ({setup_out['liquidity_type']})"}
+        if setup_out["m15_location"] in U6_EXCLUDED_LOCATIONS:
+            return {**empty, "reason": f"u6_extreme_location ({setup_out['m15_location']})"}
     if not is_sniper and symbol.upper() in SNIPER_ONLY_PAIRS:
         return {**empty, "reason": f"sniper_only_pair ({symbol.upper()} requires U6_SNIPER)"}
     if not is_sniper and sess_name in U1_BLOCKED_SESSIONS and t_m5.hour not in U1_NY_ALLOWED_HOURS_UTC:
         return {**empty, "reason": f"u1_session_blocked ({sess_name} {t_m5.hour:02d} UTC)"}
+    if not is_sniper and setup_out["m15_location"] in U1_EXCLUDED_LOCATIONS:
+        return {**empty, "reason": f"u1_extreme_location ({setup_out['m15_location']})"}
     if not is_sniper:
         _apply_u1_rr(setup_out)
     setup_out["strategy_tier"] = tier_name
