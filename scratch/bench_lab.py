@@ -88,7 +88,7 @@ def _run_job(args):
     import app.analysis.smc.mtf_strategy as strat
     from app.analysis.smc.mtf_strategy import run_mtf_smc_backtest, compute_closed_d1_adx
 
-    if mode != "verify_prod_option_a":
+    if mode not in ("verify_prod_option_a", "verify_prod_4x4"):
         strat.ALLOWED_SESSIONS = {"Asian": (0, 6), "London": (6, 12), "New York": (12, 17)}
         strat.U1_BLOCKED_SESSIONS = set()
         strat.LONDON_ONLY_U1_PAIRS = set()

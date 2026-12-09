@@ -12,7 +12,13 @@ SYMBOL_CURRENCIES = {
     "USDJPY": ["USD", "JPY"], "USDCHF": ["USD", "CHF"],
     "AUDUSD": ["AUD", "USD"], "NZDUSD": ["NZD", "USD"],
     "USDCAD": ["USD", "CAD"], "EURJPY": ["EUR", "JPY"],
-    "GBPJPY": ["GBP", "JPY"],
+    "GBPJPY": ["GBP", "JPY"], "EURGBP": ["EUR", "GBP"],
+    "EURCHF": ["EUR", "CHF"], "EURCAD": ["EUR", "CAD"],
+    "EURAUD": ["EUR", "AUD"], "CHFJPY": ["CHF", "JPY"],
+    "AUDCAD": ["AUD", "CAD"], "AUDCHF": ["AUD", "CHF"],
+    "AUDJPY": ["AUD", "JPY"], "CADJPY": ["CAD", "JPY"],
+    "CADCHF": ["CAD", "CHF"], "EURNZD": ["EUR", "NZD"],
+    "GBPAUD": ["GBP", "AUD"], "NZDCAD": ["NZD", "CAD"],
 }
 
 _cache = {"events": [], "fetched_at": None}

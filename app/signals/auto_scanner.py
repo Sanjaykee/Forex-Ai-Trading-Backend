@@ -378,30 +378,38 @@ def _signal_identity(symbol: str, direction: str, m3_trigger_ts) -> str:
 
 
 def _is_duplicate(db, user_id: int, symbol: str, direction: str,
-                  m3_trigger_ts=None) -> bool:
-    # Block only if a trade is currently OPEN/PENDING on this pair
-    # Check if there is an active trade for this symbol
-    active = db.query(models.Trade).filter(
+                  m3_trigger_ts=None, sl: float = None) -> bool:
+    # Block if a trade is currently OPEN/PENDING on this pair within 1h cooldown OR shares the same SL zone
+    active_list = db.query(models.Trade).filter(
         models.Trade.user_id == user_id,
         models.Trade.symbol  == symbol,
         models.Trade.result.in_(["OPEN", "PENDING"]),
-    ).first()
-    if active:
-        # Unlock 1-trade lockout: allow fresh setup if active trade has been open for > 4 hours
-        trade_open_time = active.open_time or active.created_at
+    ).order_by(models.Trade.open_time.desc()).all()
+    if active_list:
+        latest = active_list[0]
+        trade_open_time = latest.open_time or latest.created_at
         if trade_open_time:
             age_s = (datetime.now(timezone.utc) - pd.to_datetime(trade_open_time, utc=True)).total_seconds()
-            if age_s < 4 * 3600:
-                logger.info("[VariantC] %s %s skipped - active trade #%d (%s, open %.1fh < 4h)",
-                            symbol, direction, active.id, active.result, age_s / 3600.0)
+            if age_s < 3600:
+                logger.info("[VariantC] %s %s skipped - active trade #%d (%s, open %.0fm < 60m)",
+                            symbol, direction, latest.id, latest.result, age_s / 60.0)
                 return True
-            else:
-                logger.info("[VariantC] %s %s allowed - active trade #%d has run for %.1fh (>= 4h lockout passed)",
-                            symbol, direction, active.id, age_s / 3600.0)
         else:
             logger.info("[VariantC] %s %s skipped - active trade #%d (%s)",
-                        symbol, direction, active.id, active.result)
+                        symbol, direction, latest.id, latest.result)
             return True
+
+        # Same-SL / Same-Zone dedup while prior trade is still OPEN/PENDING (matches backtest active_trades guard)
+        if sl is not None:
+            pip_unit = 0.01 if "JPY" in symbol.upper() else 0.0001
+            for t in active_list:
+                if t.direction == direction and t.stop_loss is not None:
+                    if abs(float(t.stop_loss) - float(sl)) <= 1.5 * pip_unit:
+                        logger.info(
+                            "[VariantC] %s %s skipped - same SL zone as active trade #%d (%.5f vs %.5f)",
+                            symbol, direction, t.id, float(sl), float(t.stop_loss),
+                        )
+                        return True
 
     # In-memory identity check (exact same M3 candle timestamp)
     identity = _signal_identity(symbol, direction, m3_trigger_ts)
@@ -588,13 +596,23 @@ def _validate_sl_direction(symbol: str, direction: str,
 
 # -- Signal data builder ------------------------------------------------------
 
+_DEFAULT_MODEL_NAMES = {
+    "U6_SNIPER": "U6 Sniper",
+    "U1_STANDARD": "U1 Standard",
+    "U7_RAID_RSI": "U7 Raid RSI",
+    "U8_FAIL_SWING": "U8 Fail Swing",
+}
+
+
 def _build_signal_data(user, r: dict, entry_ref: float, sl: float, tp: float,
                        lot: float, risk_usd: float, rr_ratio: float,
                        status: str, spread_pips: float = None) -> dict:
     raw_score  = r.get("score", 0)
     norm_score = round(raw_score / 14.0 * 100, 2)
     model_code = r.get("strategy_tier", "U1_STANDARD")
-    display_name = r.get("model_display_name") or ("U6 Sniper" if r.get("is_sniper") else "U1 Standard")
+    display_name = r.get("model_display_name") or _DEFAULT_MODEL_NAMES.get(
+        model_code, "U6 Sniper" if r.get("is_sniper") else "U1 Standard"
+    )
     return {
         "user_id":          user.id,
         "symbol":           r["symbol"],
@@ -712,7 +730,9 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
     )
 
     model_code = r.get("strategy_tier", "U1_STANDARD")
-    display_name = r.get("model_display_name") or ("U6 Sniper" if r.get("is_sniper") else "U1 Standard")
+    display_name = r.get("model_display_name") or _DEFAULT_MODEL_NAMES.get(
+        model_code, "U6 Sniper" if r.get("is_sniper") else "U1 Standard"
+    )
 
     # Create a PENDING trade row so place_order() can locate and update it
     trade = models.Trade(
@@ -901,7 +921,7 @@ async def pending_limit_monitor():
 
                     # TTL Rule: Expire pending limit orders older than 6 hours
                     if trade.open_time:
-                        elapsed_s = (_dt.utcnow() - trade.open_time).total_seconds()
+                        elapsed_s = (_dt.utcnow() - _to_naive_utc_ts(trade.open_time).to_pydatetime()).total_seconds()
                         if elapsed_s > 6 * 3600:
                             cancel_reason = "order TTL expired (> 6.0 hours unfilled, elapsed=%.1fh)" % (elapsed_s / 3600.0)
 
@@ -968,8 +988,16 @@ async def pending_limit_monitor():
 # last_scanned_m5_time: tracks which M5 candles have already been evaluated so
 #                       each cycle only replays candles that closed since last scan.
 _pd = pd
-_pair_last_exit_time:    dict = {}   # {symbol: _pd.Timestamp}
+_pair_last_exit_time:    dict = {}   # {symbol: _pd.Timestamp (tz-naive UTC)}
 _pair_last_scanned_m5:   dict = {}   # {symbol: _pd.Timestamp | None}
+
+
+def _to_naive_utc_ts(val) -> "_pd.Timestamp":
+    """Normalize any datetime/Timestamp (naive or tz-aware) to tz-naive UTC Timestamp."""
+    ts = _pd.Timestamp(val)
+    if ts.tzinfo is not None:
+        ts = ts.tz_convert("UTC").tz_localize(None)
+    return ts
 
 
 def _get_pair_last_exit(symbol: str):
@@ -987,8 +1015,7 @@ def _update_pair_last_exit(db, user_id: int, symbol: str) -> None:
         models.Trade.result.in_(["WIN", "LOSS"]),
     ).order_by(models.Trade.open_time.desc()).first()
     if last_trade and last_trade.close_time:
-        ts = _pd.Timestamp(last_trade.close_time)
-        _pair_last_exit_time[symbol] = ts
+        _pair_last_exit_time[symbol] = _to_naive_utc_ts(last_trade.close_time)
 
 
 # -- Main scan loop -----------------------------------------------------------
@@ -1047,7 +1074,7 @@ async def auto_scan_loop():
                 # Update last_scanned_m5_time to the last M5 candle evaluated
                 last_m5_ts = pair_signals[-1].get("m5_candle_time")
                 if last_m5_ts is not None:
-                    _pair_last_scanned_m5[symbol] = last_m5_ts
+                    _pair_last_scanned_m5[symbol] = _to_naive_utc_ts(last_m5_ts)
 
                 for user in users:
                     if _api_health["paused"]:
@@ -1101,8 +1128,8 @@ async def auto_scan_loop():
                         # ── Sequencing gate: backtest `if t_m5 <= last_exit_time: continue` ──
                         last_exit = _pair_last_exit_time.get(symbol)
                         if last_exit is not None and m5_candle_time is not None:
-                            m5_ts = _pd.Timestamp(m5_candle_time)
-                            if m5_ts <= last_exit:
+                            m5_ts = _to_naive_utc_ts(m5_candle_time)
+                            if m5_ts <= _to_naive_utc_ts(last_exit):
                                 logger.debug(
                                     "[VariantC] %s M5[%s] skipped — before last exit %s",
                                     symbol, m5_ts, last_exit,
@@ -1155,7 +1182,7 @@ async def auto_scan_loop():
                             _cycle_filtered += 1
                             continue
 
-                        if _is_duplicate(db, user.id, symbol, direction, m3_ts):
+                        if _is_duplicate(db, user.id, symbol, direction, m3_ts, sl=sl):
                             _cycle_filtered += 1
                             continue
 

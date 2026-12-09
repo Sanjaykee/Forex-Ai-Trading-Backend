@@ -82,6 +82,7 @@ def get_symbol_info(symbol: str) -> dict:
 def get_all_pairs() -> list:
     return [
         "EURUSD", "GBPUSD", "USDCHF", "USDCAD",
-        "EURJPY", "EURGBP", "EURCHF", "EURCAD",
-        "EURAUD", "CHFJPY",
+        "EURJPY", "EURCHF", "EURCAD", "EURAUD",
+        "USDJPY", "NZDUSD", "AUDCAD", "AUDCHF",
+        "GBPJPY", "CADCHF", "EURNZD", "GBPAUD",
     ]
