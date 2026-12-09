@@ -68,11 +68,13 @@ def _load_user_risk_settings(target_email: str = "sanjaykee79@gmail.com") -> tup
             target_uid = user_obj.id
             raw_trades = crud.get_setting(db, target_uid, "max_trades_day")
             raw_losses = crud.get_setting(db, target_uid, "max_losses_day")
+            raw_consec = crud.get_setting(db, target_uid, "max_consec_losses")
             raw_risk   = crud.get_setting(db, target_uid, "max_risk_usd")
             raw_rr     = crud.get_setting(db, target_uid, "rr_ratio")
 
             max_trades = int(raw_trades) if raw_trades else DEFAULT_MAX_TRADES_DAY
             max_losses = int(raw_losses) if raw_losses else DEFAULT_MAX_LOSSES_DAY
+            max_consec = int(raw_consec) if raw_consec else DEFAULT_MAX_CONSEC_LOSS
             risk_usd   = float(raw_risk) if raw_risk else 1.0
             rr_ratio   = float(raw_rr) if raw_rr else 3.0
             for m in crud.get_user_strategy_models(db, target_uid):
@@ -83,11 +85,11 @@ def _load_user_risk_settings(target_email: str = "sanjaykee79@gmail.com") -> tup
                     "risk_usd":     float(m.risk_usd),
                 }
         else:
-            max_trades, max_losses = DEFAULT_MAX_TRADES_DAY, DEFAULT_MAX_LOSSES_DAY
+            max_trades, max_losses, max_consec = DEFAULT_MAX_TRADES_DAY, DEFAULT_MAX_LOSSES_DAY, DEFAULT_MAX_CONSEC_LOSS
             risk_usd, rr_ratio = 1.0, 3.0
 
         db.close()
-        return max_trades, max_losses, DEFAULT_MAX_CONSEC_LOSS, risk_usd, rr_ratio, user_email, model_policies
+        return max_trades, max_losses, max_consec, risk_usd, rr_ratio, user_email, model_policies
     except Exception as e:
         return DEFAULT_MAX_TRADES_DAY, DEFAULT_MAX_LOSSES_DAY, DEFAULT_MAX_CONSEC_LOSS, 1.0, 3.0, f"error: {e}", {}
 
@@ -235,7 +237,7 @@ def run():
     if using_log:
         print("  Signal log found — using exact live entry prices for %s" % START_DATE)
     print("=" * 65)
-    print("  Risk Limits : Max %d trades/day | Max %dR loss/day | Max %d consec losses" % (
+    print("  Risk Limits : Max %d trades/day (per pair) | Max %dR loss/day (overall) | Max %d consec losses (per pair)" % (
         max_trades_day, max_losses_day, max_consec_loss))
     print("=" * 65)
 
@@ -390,28 +392,83 @@ def run():
             pair_missed_list = result.get("missed_trades", [])
             all_missed.extend(pair_missed_list)
 
-        # compute financials per trade
-        pair_pnl = 0.0
-        pair_risk = 0.0
-        pair_reward = 0.0
+        # compute financials per trade (pre-overall-cap)
         fin_list = []
+        kept_trades = []
         for t in trades:
             fin = trade_financials(t)
             if fin["lot"] <= 0:          # skip zero-lot trades
                 continue
+            kept_trades.append(t)
             fin_list.append(fin)
-            pair_pnl    += fin["pnl"]
-            pair_risk   += fin["risk_amt"]
-            pair_reward += fin["reward_amt"]
 
         pair_results.append({
-            "symbol": symbol, "signals": total,
-            "wins": wins, "losses": losses,
-            "win_rate": wr, "net_pnl": round(pair_pnl, 2),
+            "symbol": symbol, "signals": len(kept_trades),
+            "wins": 0, "losses": 0,
+            "win_rate": 0.0, "net_pnl": 0.0,
             "spread_adj_net_r": spread_adj_net_r if not using_log else 0.0,
             "missed": missed if not using_log else 0,
         })
-        all_trades.extend(zip(trades, fin_list))
+        all_trades.extend(zip(kept_trades, fin_list))
+
+    # ── Enforce OVERALL max_losses_day chronologically across all pairs (1:1 live parity) ──
+    def _parse_ist_to_utc(ist_str):
+        s = str(ist_str or "").replace(" IST", "").strip()
+        try:
+            return pd.Timestamp(s) - pd.Timedelta(hours=5, minutes=30)
+        except Exception:
+            return pd.Timestamp.min
+
+    if max_losses_day > 0 and all_trades:
+        indexed = []
+        for t, fin in all_trades:
+            entry_utc = _parse_ist_to_utc(t.get("timestamp_ist"))
+            exit_utc  = _parse_ist_to_utc(t.get("exit_time_ist"))
+            if exit_utc < entry_utc:
+                exit_utc = entry_utc
+            indexed.append((entry_utc, t.get("pair", ""), exit_utc, t, fin))
+        indexed.sort(key=lambda x: (x[0], x[1]))
+
+        accepted = []
+        capped_out = 0
+        for entry_utc, _sym, exit_utc, t, fin in indexed:
+            d = entry_utc.date()
+            closed_losses_today = sum(
+                1 for a_d, a_exit, a_res in accepted
+                if a_d == d and a_exit <= entry_utc and a_res == "LOSS"
+            )
+            open_today = sum(
+                1 for a_d, a_exit, _a_res in accepted
+                if a_d == d and a_exit > entry_utc
+            )
+            if (closed_losses_today + open_today) >= max_losses_day:
+                capped_out += 1
+                continue
+            accepted.append((d, exit_utc, t.get("result")))
+            t["_accepted"] = True
+
+        if capped_out > 0:
+            print("\n  [Global Risk Guard] Blocked %d trade(s) after overall Max %d Losses/Day reached." % (
+                capped_out, max_losses_day))
+        all_trades = [(t, fin) for (t, fin) in all_trades if t.pop("_accepted", False)]
+
+    # Recompute pair_results and print per-pair breakdown after overall cap
+    pair_map = {p["symbol"]: p for p in pair_results}
+    for symbol in PAIRS:
+        p = pair_map.get(symbol)
+        if not p:
+            continue
+        sym_pairs = [(t, fin) for (t, fin) in all_trades if t.get("pair") == symbol]
+        total = len(sym_pairs)
+        wins = sum(1 for t, _ in sym_pairs if t["result"] == "WIN")
+        losses = total - wins
+        wr = round(wins / total * 100, 1) if total else 0.0
+        pair_pnl = sum(fin["pnl"] for _, fin in sym_pairs)
+        p["signals"] = total
+        p["wins"] = wins
+        p["losses"] = losses
+        p["win_rate"] = wr
+        p["net_pnl"] = round(pair_pnl, 2)
 
         if total == 0:
             print("\n[%s]  No signals this period." % symbol)
@@ -424,7 +481,7 @@ def run():
         ))
         print("-" * 65)
 
-        for t, fin in zip(trades, fin_list):
+        for t, fin in sym_pairs:
             trade_idx += 1
             print_trade(trade_idx, t, fin)
 

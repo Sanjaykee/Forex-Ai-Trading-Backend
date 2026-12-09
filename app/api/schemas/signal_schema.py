@@ -103,6 +103,7 @@ class SettingsUpdate(BaseModel):
     max_risk_usd:      Optional[float] = None
     max_trades_day:    Optional[int]   = None
     max_losses_day:    Optional[int]   = None
+    max_consec_losses: Optional[int]   = None
     rr_ratio:          Optional[float] = None
     london_session:    Optional[bool]  = None
     newyork_session:   Optional[bool]  = None

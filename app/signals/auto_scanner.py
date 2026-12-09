@@ -455,9 +455,9 @@ def _account_loss_limit_ok(user) -> tuple:
 
 def _pair_can_trade(db, user_id: int, symbol: str) -> tuple:
     """
-    Read max_trades_day and max_losses_day from user settings DB.
-    Falls back to PAIR_MAX_TRADES_DAY / PAIR_MAX_LOSSES_DAY if not set.
-    Only counts CLOSED trades (WIN/LOSS) — OPEN/PENDING excluded.
+    Read max_trades_day, max_losses_day, and max_consec_losses from user settings DB.
+    - max_losses_day is enforced OVERALL across all pairs (closed losses + active OPEN risk).
+    - max_trades_day and max_consec_losses are enforced per pair on CLOSED trades (WIN/LOSS).
     """
     # Read user-configured limits from DB settings
     try:
@@ -468,32 +468,46 @@ def _pair_can_trade(db, user_id: int, symbol: str) -> tuple:
         max_losses = int(crud.get_setting(db, user_id, "max_losses_day") or PAIR_MAX_LOSSES_DAY)
     except (ValueError, TypeError):
         max_losses = PAIR_MAX_LOSSES_DAY
+    try:
+        max_consec = int(crud.get_setting(db, user_id, "max_consec_losses") or PAIR_MAX_CONSEC_LOSS)
+    except (ValueError, TypeError):
+        max_consec = PAIR_MAX_CONSEC_LOSS
 
     today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
 
-    closed_trades = db.query(models.Trade).filter(
+    todays_trades_all = db.query(models.Trade).filter(
         models.Trade.user_id   == user_id,
-        models.Trade.symbol    == symbol,
         models.Trade.open_time >= today_start,
-        models.Trade.result.in_(["WIN", "LOSS"]),
+        models.Trade.result.in_(["WIN", "LOSS", "OPEN"]),
     ).order_by(models.Trade.open_time.asc()).all()
+
+    overall_losses = sum(1 for t in todays_trades_all if t.result == "LOSS")
+    if overall_losses >= max_losses:
+        return False, "Overall max losses/day (%d) reached" % max_losses
+
+    overall_open = sum(1 for t in todays_trades_all if t.result == "OPEN")
+    if (overall_losses + overall_open) >= max_losses:
+        return False, "Overall daily loss budget (%d/%d closed+open) reached" % (
+            overall_losses + overall_open, max_losses
+        )
+
+    closed_trades = [
+        t for t in todays_trades_all
+        if t.symbol == symbol and t.result in ("WIN", "LOSS")
+    ]
 
     if len(closed_trades) >= max_trades:
         return False, "%s max trades/day (%d) reached" % (symbol, max_trades)
 
-    losses = sum(1 for t in closed_trades if t.result == "LOSS")
-    if losses >= max_losses:
-        return False, "%s max losses/day (%d) reached" % (symbol, max_losses)
-
-    # Consecutive losses (fixed at 2 — not configurable via UI)
+    # Consecutive losses (per pair, configurable via Settings)
     consec = 0
     for t in reversed(closed_trades):
         if t.result == "LOSS":
             consec += 1
         else:
             break
-    if consec >= PAIR_MAX_CONSEC_LOSS:
-        return False, "%s max consecutive losses (%d) reached" % (symbol, PAIR_MAX_CONSEC_LOSS)
+    if consec >= max_consec:
+        return False, "%s max consecutive losses (%d) reached" % (symbol, max_consec)
 
     return True, "ok"
 
@@ -654,12 +668,27 @@ def _broadcast_group_signal(db, r: dict, entry_ref: float, sl: float, tp: float,
         _group_sent_signals.clear()
     _group_sent_signals.add(sig_key)
 
+    symbol = r.get("symbol", "")
+    default_risk_usd = 1.0
+    sym_info = dict(BACKTEST_SYM_INFO)
+    group_lot = calculate_lot_size(
+        risk_usd=default_risk_usd,
+        entry=entry_ref,
+        stop_loss=sl,
+        symbol_info=sym_info,
+        symbol=symbol,
+    )
+    if group_lot is None or group_lot <= 0:
+        group_lot = sym_info["volume_min"]
+
     payload = dict(r)
     payload.update({
         "entry_price": entry_ref,
         "stop_loss":   sl,
         "take_profit": tp,
         "rr_ratio":    "1:%.2f" % rr_ratio,
+        "lot_size":    group_lot,
+        "risk_usd":    default_risk_usd,
     })
     send_group_signal_alert(group_chat_id, payload)
 
