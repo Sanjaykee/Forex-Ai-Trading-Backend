@@ -116,6 +116,7 @@ def test_settings_routes_persist_strategy_models_without_overwriting():
         update_settings(
             data=SettingsUpdate(
                 max_risk_usd=1.0,
+                max_consec_losses=3,
                 strategy_models=[
                     {"model_code": "U6_SNIPER", "is_enabled": True, "risk_usd": 3.0},
                 ],
@@ -125,6 +126,7 @@ def test_settings_routes_persist_strategy_models_without_overwriting():
         )
         data3 = get_settings(db=db, user=user)
         assert data3["execution_mode"] == "auto"
+        assert str(data3["max_consec_losses"]) == "3"
         models_map3 = {m["model_code"]: m for m in data3["strategy_models"]}
         assert models_map3["U6_SNIPER"]["risk_usd"] == 3.0
     finally:
@@ -159,3 +161,35 @@ def test_backtest_trade_financials_uses_model_policies():
     finally:
         ryb.MODEL_POLICIES = orig_policies
         ryb.RISK_USD = orig_risk
+
+
+def test_overall_max_losses_day_enforced_across_all_pairs():
+    from datetime import datetime
+    from app.db import crud, models
+    from app.signals.auto_scanner import _pair_can_trade
+
+    db, user = _make_test_session()
+    try:
+        crud.upsert_setting(db, user.id, "max_trades_day", "10")
+        crud.upsert_setting(db, user.id, "max_losses_day", "6")
+        crud.upsert_setting(db, user.id, "max_consec_losses", "3")
+
+        now = datetime.utcnow()
+        # 5 closed losses + 1 OPEN trade across different pairs -> budget 6/6 reached
+        for sym, res in [
+            ("EURUSD", "LOSS"), ("EURUSD", "LOSS"),
+            ("USDCAD", "LOSS"), ("EURAUD", "LOSS"),
+            ("GBPJPY", "LOSS"), ("USDJPY", "OPEN"),
+        ]:
+            db.add(models.Trade(
+                user_id=user.id, symbol=sym, direction="BUY",
+                lot_size=0.01, entry_price=1.1, stop_loss=1.09, take_profit=1.12,
+                result=res, open_time=now,
+            ))
+        db.commit()
+
+        ok, reason = _pair_can_trade(db, user.id, "NZDUSD")
+        assert ok is False
+        assert "Overall" in reason
+    finally:
+        db.close()

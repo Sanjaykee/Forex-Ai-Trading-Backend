@@ -95,14 +95,42 @@ async def check_open_trades():
                         # If price ran straight to TP without pulling back to entry:
                         ran_away = (bid >= tp) if direction == "BUY" else (ask <= tp)
                         if ran_away and tp > 0:
-                            trade.result = "MISSED"
-                            trade.profit_usd = 0.0
-                            trade.close_time = datetime.utcnow()
-                            db.commit()
-                            logger.info(f"[TradeMonitor] Pending limit order #{trade.id} ({symbol}) MISSED: Price reached TP without pulling back to entry.")
+                            cancelled = True
                             if trade.mt5_ticket:
-                                from app.mt5.metaapi_client import metaapi_client
-                                metaapi_client.cancel_order(trade.mt5_ticket)
+                                from app.mt5.order_manager import cancel_pending_order
+                                cancel_res = cancel_pending_order(str(trade.mt5_ticket), symbol, direction)
+                                cancelled = bool(cancel_res.get("success"))
+                                if not cancelled:
+                                    logger.warning(f"[TradeMonitor] Pending limit order #{trade.id} ({symbol}) MT5 cancel failed: {cancel_res.get('error')}")
+                            if cancelled:
+                                trade.result = "MISSED"
+                                trade.profit_usd = 0.0
+                                trade.close_time = datetime.utcnow()
+                                db.commit()
+                                logger.info(f"[TradeMonitor] Pending limit order #{trade.id} ({symbol}) MISSED: Price reached TP without pulling back to entry.")
+                                try:
+                                    from app.notifications.telegram_bot import send_missed_trade_alert, resolve_group_chat_id
+                                    from app.signals.auto_scanner import _group_missed_keys
+                                    cancel_reason = (
+                                        "price ran past TP (bid=%.5f >= tp=%.5f) without retest" % (bid, tp)
+                                        if direction == "BUY"
+                                        else "price ran past TP (ask=%.5f <= tp=%.5f) without retest" % (ask, tp)
+                                    )
+                                    trade_info = {"symbol": symbol, "direction": direction, "entry": entry, "sl": sl, "tp": tp}
+                                    owner = db.query(models.User).filter(models.User.id == trade.user_id).first()
+                                    owner_cid = owner.telegram_chat_id if owner else None
+                                    if owner_cid:
+                                        send_missed_trade_alert(owner_cid, trade_info, cancel_reason)
+                                    group_cid = resolve_group_chat_id(db)
+                                    if group_cid and group_cid != owner_cid:
+                                        mkey = (symbol, direction, round(entry, 5), str(trade.open_time or ""))
+                                        if mkey not in _group_missed_keys:
+                                            if len(_group_missed_keys) > 500:
+                                                _group_missed_keys.clear()
+                                            _group_missed_keys.add(mkey)
+                                            send_missed_trade_alert(group_cid, trade_info, cancel_reason)
+                                except Exception as _te:
+                                    logger.warning(f"[TradeMonitor] Missed alert error: {_te}")
                     continue
 
                 # Fetch user for Telegram alerts

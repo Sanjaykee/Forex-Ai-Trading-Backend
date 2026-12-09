@@ -148,6 +148,9 @@ def send_group_signal_alert(chat_id: str, signal: dict) -> bool:
     tier_label = signal.get("model_display_name") or (
         "U6 SNIPER" if signal.get("is_sniper") else "U1 STANDARD"
     )
+    lot_val = signal.get("lot_size")
+    lot_str = f"{float(lot_val):.2f}" if lot_val is not None else "0.01"
+    risk_usd = float(signal.get("risk_usd") or 1.0)
     text = f"""
 📢 *FOREXAI SIGNAL ALERT*
 
@@ -157,6 +160,7 @@ def send_group_signal_alert(chat_id: str, signal: dict) -> bool:
 *Entry:* `{signal.get('entry_price')}`
 *Stop Loss:* `{signal.get('stop_loss')}`
 *Take Profit:* `{signal.get('take_profit')}`
+*Lot Size:* `{lot_str}` (Default `${risk_usd:.2f}` risk)
 *Target RR:* {signal.get('rr_ratio', '1:2.0')}  |  *Score:* {raw_score}/14
 
 _Signal-only group broadcast. Manage execution from your personal account._
