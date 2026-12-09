@@ -14,9 +14,12 @@ from app.analysis.smc.mtf_strategy import run_mtf_smc_backtest
 from app.risk.position_sizer import (
     calculate_lot_size, actual_risk_usd, _get_instrument_params
 )
-PAIRS = ["EURUSD", "GBPUSD", "USDCHF", "USDCAD",
-         "EURJPY", "EURGBP", "EURCHF", "EURCAD",
-         "EURAUD", "CHFJPY"]
+PAIRS = [
+    "EURUSD", "GBPUSD", "USDCHF", "USDCAD",
+    "EURJPY", "EURCHF", "EURCAD", "EURAUD",
+    "USDJPY", "NZDUSD", "AUDCAD", "AUDCHF",
+    "GBPJPY", "CADCHF", "EURNZD", "GBPAUD",
+]
 
 TODAY      = str(date.today())
 START_DATE = sys.argv[1] if len(sys.argv) > 1 else TODAY
@@ -511,8 +514,8 @@ def run():
         print("  %-14s %7s %4s %4s %6s %10s" % (
             "Tier", "Trades", "W", "L", "WR%", "Net P&L"))
         print("  " + "-" * 54)
-        ordered_tiers = [tr for tr in ["U6_SNIPER", "U1_STANDARD"] if tr in tier_map] + [
-            tr for tr in tier_map if tr not in ("U6_SNIPER", "U1_STANDARD")
+        ordered_tiers = [tr for tr in ["U6_SNIPER", "U1_STANDARD", "U7_RAID_RSI", "U8_FAIL_SWING"] if tr in tier_map] + [
+            tr for tr in tier_map if tr not in ("U6_SNIPER", "U1_STANDARD", "U7_RAID_RSI", "U8_FAIL_SWING")
         ]
         for tr in ordered_tiers:
             if tr not in tier_map:

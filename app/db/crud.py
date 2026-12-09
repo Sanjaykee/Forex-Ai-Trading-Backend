@@ -256,11 +256,29 @@ DEFAULT_STRATEGY_MODELS = [
     {
         "model_code": "U1_STANDARD",
         "display_name": "U1 Standard",
-        "description": "Base H4-aligned setups (8 clean pairs, D1 ADX >= 18, 1:2.0 RR, Asian + London)",
+        "description": "Base H4-aligned setups (clean pairs, D1 ADX >= 18, 1:2.0 RR, Asian + London)",
         "is_enabled": True,
         "risk_usd": 1.0,
         "rr_ratio": 2.0,
         "sort_order": 2,
+    },
+    {
+        "model_code": "U7_RAID_RSI",
+        "display_name": "U7 Raid RSI",
+        "description": "Session/4h Liquidity Raid + M15 RSI Exhaustion + M5 CHoCH -> 65% OB Limit (22 pairs, 1:2.0 RR)",
+        "is_enabled": True,
+        "risk_usd": 1.0,
+        "rr_ratio": 2.0,
+        "sort_order": 3,
+    },
+    {
+        "model_code": "U8_FAIL_SWING",
+        "display_name": "U8 Fail Swing",
+        "description": "M15 BB(2.0)+RSI Extreme + Failure Swing + D1 ADX>=18 -> 55% OB Limit (1:2.0 RR)",
+        "is_enabled": True,
+        "risk_usd": 1.0,
+        "rr_ratio": 2.0,
+        "sort_order": 4,
     },
 ]
 

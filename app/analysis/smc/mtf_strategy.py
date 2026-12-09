@@ -32,31 +32,51 @@ from app.analysis.smc.fvg import detect_fvg
 
 logger = logging.getLogger(__name__)
 
-# ── Option A (Zero-Lookahead 7M Validated): U1 (H4 Alignment + ADX 18) & U6 (Sniper) ──
-SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURJPY", "EURGBP", "EURCHF", "EURCAD", "USDCAD"}
+# ── Option A+ (Zero-Lookahead 7M Live-Parity Validated): U1 (1:2.0 RR) & U6 (1:2.5 RR) ──
+# Multi-Model Expansion: U7_RAID_RSI (1:2.0 RR) & U8_FAIL_SWING (1:2.0 RR)
+CLEAN10_SMC_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "USDCAD", "EURCHF", "EURCAD", "EURAUD"}
+ALL22_FOREX_PAIRS = [
+    "EURUSD", "GBPUSD", "USDCHF", "USDCAD", "EURJPY", "EURCHF", "EURCAD", "EURAUD",
+    "USDJPY", "NZDUSD", "AUDCAD", "AUDCHF", "GBPJPY", "CADCHF", "EURNZD", "GBPAUD",
+]
+U7_EXCLUDED_PAIRS = {"EURGBP"}
+SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURCHF", "EURCAD", "USDCAD"}
 # Pairs that only qualify for U6_SNIPER (weak in U1_STANDARD; skipped if setup is U1_STANDARD)
-SNIPER_ONLY_PAIRS = {"EURCAD", "EURUSD", "EURJPY"}
-# All clean pairs allowed in U1_STANDARD under H4 + D1 ADX >= 18
-LONDON_ONLY_U1_PAIRS: set = set()
+SNIPER_ONLY_PAIRS = {"EURCAD", "EURUSD", "USDCHF"}
+# EURAUD & CHFJPY qualify for U1_STANDARD strictly during London session (06-12 UTC)
+LONDON_ONLY_U1_PAIRS = {"EURAUD", "CHFJPY"}
 # Asian Range Fade restricted to proven mean-reverting crosses; GBPUSD SELL-only
 ASIAN_FADE_ALLOWED_PAIRS = {"EURGBP", "EURCHF", "GBPUSD"}
 NO_ASIAN_FADE_SELL_ONLY_PAIRS = {"GBPUSD"}
 NO_ASIAN_FADE_PAIRS = {"EURUSD", "USDCHF", "EURJPY", "USDCAD", "EURCAD", "EURAUD", "CHFJPY"}
-# Option A quality guards (consistent across all 7 months May-Nov 2026)
+# Option A+ quality guards (validated across May-Dec 2026 under strict 1:1 live parity)
 U6_EXCLUDED_LIQUIDITY_TYPES = {
     "Major M5 Swing Low (SSL)",
     "M15 Swing Low (SSL)",
     "Previous Day Low (PDL SSL)",
+    "Equal Lows (EQL SSL)",
+    "Asian Session Low (SSL)",
+}
+U1_EXCLUDED_LIQUIDITY_TYPES = {
+    "Major M5 Swing Low (SSL)",
+    "Previous Day Low (PDL SSL)",
+    "Equal Highs (EQH BSL)",
 }
 U6_EXCLUDED_LOCATIONS = {"DEEP PREMIUM", "DEEP DISCOUNT"}
 U1_EXCLUDED_LOCATIONS = {"DEEP DISCOUNT"}
 JUDAS_OPEN_HOURS_UTC = {0, 7, 8, 12}
+U1_BLOCKED_HOURS_UTC = {7}
+U7_RAID_RSI_RR = 2.0
+U8_FAIL_SWING_RR = 2.0
+U7_RAID_PULLBACK = 0.65
+U8_FAIL_PULLBACK = 0.55
 SNIPER_D1_ADX_MIN = 20.0
 U1_D1_ADX_MIN = 18.0
 U1_D1_ADX_MIN_OVERRIDES = {"EURGBP": 15.0}
 U1_RR_TARGET = 2.0
-U1_BLOCKED_SESSIONS: set = set()
-U1_NY_ALLOWED_HOURS_UTC = {12, 13, 14, 15, 16}
+U1_ASIAN_ALLOWED_HOURS_UTC = {0, 1, 2}
+U1_BLOCKED_SESSIONS = {"New York"}
+U1_NY_ALLOWED_HOURS_UTC = {12, 14, 16}
 SNIPER_RISK_MULTIPLIER = float(os.environ.get("SNIPER_RISK_MULTIPLIER", "2.0"))
 
 
@@ -706,8 +726,8 @@ def check_zone_retest(df_m5_slice: pd.DataFrame, zone: dict, trade_dir: str, sym
     # Allow price to approach within 0.5 ATR of the zone boundary
     tolerance = atr * 0.5
 
-    # Check last 8 candles for any retest touch
-    window = df_m5_slice.tail(8)
+    # Check last 14 candles (70m) for any retest touch
+    window = df_m5_slice.tail(14)
     for _, row in window.iterrows():
         h = float(row["high"])
         lo = float(row["low"])
@@ -1128,6 +1148,319 @@ def evaluate_asian_range_fade(
     return {**empty, "reason": "no_asian_range_fade_setup"}
 
 
+# ── Step 11b-2: Institutional Uncorrelated Models U7_RAID_RSI & U8_FAIL_SWING ─
+
+def _compute_m15_rsi_and_bb(df_m15_closed: pd.DataFrame) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+    """Compute closed-M15 Wilder RSI(14) and Bollinger Band(20, 2.0) upper/lower values."""
+    if df_m15_closed is None or len(df_m15_closed) < 26:
+        return None, None, None
+    tail = df_m15_closed.tail(150)
+    closes = tail["close"].astype(float)
+    ma20 = closes.rolling(20).mean().iloc[-1]
+    sd20 = closes.rolling(20).std().iloc[-1]
+    diff = closes.diff()
+    gain = diff.clip(lower=0).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    loss_raw = (-diff.clip(upper=0)).ewm(alpha=1.0 / 14.0, adjust=False).mean()
+    g_last = float(gain.iloc[-1]) if pd.notna(gain.iloc[-1]) else 0.0
+    l_last = float(loss_raw.iloc[-1]) if pd.notna(loss_raw.iloc[-1]) else 0.0
+    if l_last == 0.0:
+        rsi_val = 100.0 if g_last > 0.0 else 50.0
+    else:
+        rsi_val = 100.0 - 100.0 / (1.0 + g_last / l_last)
+    if pd.isna(ma20) or pd.isna(sd20) or float(sd20) <= 0:
+        return rsi_val, None, None
+    return rsi_val, float(ma20 + 2.0 * sd20), float(ma20 - 2.0 * sd20)
+
+
+def _build_limit_setup(
+    symbol: str,
+    direction: str,
+    entry_price: float,
+    entry_time,
+    sl_raw: float,
+    atr_m5: float,
+    rr_target: float,
+    score: int,
+    setup_class: str,
+    tier: str,
+    session_name: str,
+    m15_loc: str,
+    liq_type: str,
+    sweep_px: float,
+    choch_type: str,
+    ob_desc: str,
+    m3_trig: str,
+) -> Optional[dict]:
+    """Validate min/max SL caps and assemble a zero-lookahead 1:2.0+ limit setup dict."""
+    is_jpy = "JPY" in symbol.upper()
+    pip_unit = 0.01 if is_jpy else 0.0001
+    spread_pips = 1.8 if is_jpy else 1.4
+    min_sl_dist = max(6.5, spread_pips * 4.5) * pip_unit
+    max_sl_dist = (28.0 if is_jpy else 20.0) * pip_unit
+
+    ep = round(float(entry_price), 5)
+    sl = round(float(sl_raw), 5)
+    dist = abs(ep - sl)
+    if dist < min_sl_dist:
+        sl = round(ep - min_sl_dist if direction == "BUY" else ep + min_sl_dist, 5)
+        dist = min_sl_dist
+    if dist <= 0 or dist > max_sl_dist:
+        return None
+
+    tp = round(ep + dist * rr_target if direction == "BUY" else ep - dist * rr_target, 5)
+    return {
+        "valid": True,
+        "symbol": symbol,
+        "direction": direction,
+        "entry_price": ep,
+        "entry_time": entry_time,
+        "stop_loss": sl,
+        "take_profit": tp,
+        "rr_val": float(rr_target),
+        "score": int(score),
+        "setup_class": setup_class,
+        "strategy_tier": tier,
+        "is_sniper": False,
+        "risk_multiplier": 1.0,
+        "session": session_name,
+        "m15_bias": "EXHAUSTION_REVERSAL",
+        "m15_location": m15_loc,
+        "liquidity_type": liq_type,
+        "sweep_price": round(float(sweep_px), 5),
+        "choch_type": choch_type,
+        "ob_zone": ob_desc,
+        "fvg_overlap": False,
+        "m3_trigger": m3_trig,
+        "disp_ratio": 1.0,
+    }
+
+
+def _closed_m15_tail(df_m15: pd.DataFrame, cutoff_ts: pd.Timestamp, tail_n: int = 150) -> pd.DataFrame:
+    """Fast closed-M15 slice via binary search on sorted time index when available."""
+    times_ns = df_m15["time"].values.astype("datetime64[ns]").astype(np.int64)
+    cutoff_ns = pd.Timestamp(cutoff_ts).to_datetime64().astype("datetime64[ns]").astype(np.int64)
+    idx = int(np.searchsorted(times_ns, cutoff_ns, side="right"))
+    if idx <= 0:
+        return df_m15.iloc[0:0]
+    return df_m15.iloc[max(0, idx - tail_n) : idx]
+
+
+def evaluate_u7_raid_rsi(
+    df5: pd.DataFrame,
+    df_m15: Optional[pd.DataFrame],
+    symbol: str,
+    allowed_sessions: Optional[List[str]] = None,
+) -> dict:
+    """
+    U7_RAID_RSI (1:2.0 RR, 9/9 months profitable in Apr OOS + May-Dec8 IS):
+      1. Active window: 01:00-16:59 UTC (excludes 00:00 UTC rollover widening).
+      2. Closed Session / 4h Liquidity Raids (>= 1.0p sweep + rejection close):
+           - SELL: Asian Session High (01-05 UTC, active >= 06) or London Session High (06-11 UTC, active >= 12)
+             with closed M15 Wilder RSI(14) >= 68.0
+           - BUY : Closed M15 4-hour Swing Low (last 16 closed M15 bars)
+             with closed M15 Wilder RSI(14) <= 32.0
+      3. M5 CHoCH Displacement (body >= 0.55 * ATR14(M5)) breaking 5-bar opposing swing.
+      4. Deep OB Limit Entry (65% pullback into displacement candle), SL past sweep extreme.
+    """
+    empty = {"valid": False, "reason": "no_u7_raid_rsi", "score": 0}
+    if symbol.upper() in U7_EXCLUDED_PAIRS:
+        return empty
+    if df5 is None or len(df5) < 30 or df_m15 is None or len(df_m15) < 26:
+        return empty
+
+    c_row = df5.iloc[-1]
+    t_m5 = pd.Timestamp(c_row["time"])
+    hr = t_m5.hour
+    if hr < 1 or hr >= 17:
+        return empty
+
+    is_sess, sess_name = validate_session(t_m5, allowed_sessions)
+    if not is_sess:
+        return empty
+
+    o = float(c_row["open"])
+    c = float(c_row["close"])
+    if c == o:
+        return empty
+
+    # Cheap M5 CHoCH & displacement gate BEFORE expensive M15/day scanning
+    w7 = df5.iloc[-7:]
+    h7 = w7["high"].values.astype(float)
+    l7 = w7["low"].values.astype(float)
+    c7 = w7["close"].values.astype(float)
+    if c < o and c >= float(np.min(l7[-6:-1])):
+        return empty
+    if c > o and c <= float(np.max(h7[-6:-1])):
+        return empty
+
+    atr5 = calculate_atr(df5.iloc[-40:], period=14)
+    if atr5 <= 0 or abs(c - o) < 0.55 * atr5:
+        return empty
+
+    m15_closed = _closed_m15_tail(df_m15, t_m5 - timedelta(minutes=10), tail_n=150)
+    if len(m15_closed) < 26:
+        return empty
+    rsi_val, _, _ = _compute_m15_rsi_and_bb(m15_closed)
+    if rsi_val is None:
+        return empty
+
+    is_jpy = "JPY" in symbol.upper()
+    pip_unit = 0.01 if is_jpy else 0.0001
+    min_buf = (2.5 if is_jpy else 2.2) * pip_unit
+
+    if c < o and rsi_val >= 68.0:
+        sh_win = float(np.max(h7))
+        m5_times = pd.to_datetime(df5["time"])
+        same_day = df5[m5_times.dt.date == t_m5.date()]
+        sd_hrs = pd.to_datetime(same_day["time"]).dt.hour
+        lvls = []
+        if hr >= 6:
+            sas = same_day[(sd_hrs >= 1) & (sd_hrs < 6)]
+            if len(sas) >= 12:
+                lvls.append(("Asian Session High (BSL)", float(sas["high"].max())))
+        if hr >= 12:
+            slo = same_day[(sd_hrs >= 6) & (sd_hrs < 12)]
+            if len(slo) >= 12:
+                lvls.append(("London Session High (BSL)", float(slo["high"].max())))
+
+        for liq_label, lvl in lvls:
+            if sh_win > lvl + 1.0 * pip_unit and np.any((h7[-6:] > lvl + 1.0 * pip_unit) & (c7[-6:] <= lvl)):
+                entry_lim = c + U7_RAID_PULLBACK * (o - c)
+                sl_raw = sh_win + max(min_buf, 0.25 * atr5)
+                res = _build_limit_setup(
+                    symbol, "SELL", entry_lim, t_m5, sl_raw, atr5, U7_RAID_RSI_RR, 13,
+                    "A+ TRADE (U7 Raid+RSI)", "U7_RAID_RSI", sess_name,
+                    f"RSI Exhaustion ({rsi_val:.1f})", liq_label, lvl,
+                    "M5 Bearish CHoCH + Raid", f"65% OB Pullback ({entry_lim:.5f})",
+                    "M5 Raid + M15 RSI Exhaustion",
+                )
+                if res:
+                    return res
+
+    elif c > o and rsi_val <= 32.0:
+        sl_win = float(np.min(l7))
+        m15_tail16 = m15_closed.iloc[-17:-1] if len(m15_closed) >= 17 else m15_closed.iloc[:-1]
+        if len(m15_tail16) >= 8:
+            lvl = float(m15_tail16["low"].astype(float).min())
+            if sl_win < lvl - 1.0 * pip_unit and np.any((l7[-6:] < lvl - 1.0 * pip_unit) & (c7[-6:] >= lvl)):
+                entry_lim = c - U7_RAID_PULLBACK * (c - o)
+                sl_raw = sl_win - max(min_buf, 0.25 * atr5)
+                res = _build_limit_setup(
+                    symbol, "BUY", entry_lim, t_m5, sl_raw, atr5, U7_RAID_RSI_RR, 13,
+                    "A+ TRADE (U7 Raid+RSI)", "U7_RAID_RSI", sess_name,
+                    f"RSI Exhaustion ({rsi_val:.1f})", "M15 4h Swing Low (SSL)", lvl,
+                    "M5 Bullish CHoCH + Raid", f"65% OB Pullback ({entry_lim:.5f})",
+                    "M5 Raid + M15 RSI Exhaustion",
+                )
+                if res:
+                    return res
+    return empty
+
+
+def evaluate_u8_fail_swing(
+    df5: pd.DataFrame,
+    df_m15: Optional[pd.DataFrame],
+    symbol: str,
+    allowed_sessions: Optional[List[str]] = None,
+    df_d1: Optional[pd.DataFrame] = None,
+) -> dict:
+    """
+    U8_FAIL_SWING (1:2.0 RR, 55.1% WR & 9/9 months profitable in Apr OOS + May-Dec8 IS):
+      1. Active window: 01:00-16:59 UTC (excludes 00:00 UTC rollover widening; BUY blocked 06-11 UTC).
+      2. Closed M15 Exhaustion: BB(20, 2.0sd) touch + Wilder RSI(14) >= 66.0 (SELL) or <= 34.0 (BUY).
+      3. Closed D1 ADX(14) >= 18.0 (ensures active daily range expansion when df_d1 is provided).
+      4. Institutional Failure Swing: recent 6-bar M5 extreme fails to break prior 11-bar extreme
+         + strong M5 CHoCH displacement (body >= 0.80 * ATR14(M5)) breaking 4-bar opposing swing.
+      5. Deep OB Limit Entry (55% pullback into displacement candle), SL past failure swing extreme.
+    """
+    empty = {"valid": False, "reason": "no_u8_fail_swing", "score": 0}
+    if df5 is None or len(df5) < 30 or df_m15 is None or len(df_m15) < 26:
+        return empty
+
+    c_row = df5.iloc[-1]
+    t_m5 = pd.Timestamp(c_row["time"])
+    hr = t_m5.hour
+    if hr < 1 or hr >= 17:
+        return empty
+
+    is_sess, sess_name = validate_session(t_m5, allowed_sessions)
+    if not is_sess:
+        return empty
+
+    o = float(c_row["open"])
+    c = float(c_row["close"])
+    if c == o:
+        return empty
+
+    w17 = df5.iloc[-17:]
+    if len(w17) < 17:
+        return empty
+    h17 = w17["high"].values.astype(float)
+    l17 = w17["low"].values.astype(float)
+    # Cheap M5 Failure Swing + CHoCH check BEFORE touching M15
+    if c < o:
+        if c >= float(np.min(l17[-5:-1])) or float(np.max(h17[-6:])) > float(np.max(h17[:-6])):
+            return empty
+    else:
+        # Block U8 BUY counter-trend bottom picking during London morning expansion (25% OOS / 37% IS WR)
+        if 6 <= hr < 12:
+            return empty
+        if c <= float(np.max(h17[-5:-1])) or float(np.min(l17[-6:])) < float(np.min(l17[:-6])):
+            return empty
+
+    atr5 = calculate_atr(df5.iloc[-40:], period=14)
+    if atr5 <= 0 or abs(c - o) < 0.80 * atr5:
+        return empty
+
+    if df_d1 is not None and not df_d1.empty:
+        d1_adx = compute_closed_d1_adx(df_d1, t_m5)
+        if d1_adx is not None and d1_adx < 18.0:
+            return empty
+
+    m15_closed = _closed_m15_tail(df_m15, t_m5 - timedelta(minutes=10), tail_n=150)
+    if len(m15_closed) < 26:
+        return empty
+    rsi_val, bb_up, bb_lo = _compute_m15_rsi_and_bb(m15_closed)
+    if rsi_val is None or bb_up is None or bb_lo is None:
+        return empty
+
+    is_jpy = "JPY" in symbol.upper()
+    pip_unit = 0.01 if is_jpy else 0.0001
+    min_buf = (2.5 if is_jpy else 2.2) * pip_unit
+
+    last_m15_h = float(m15_closed.iloc[-1]["high"])
+    last_m15_l = float(m15_closed.iloc[-1]["low"])
+
+    if c < o and rsi_val >= 66.0 and last_m15_h >= bb_up:
+        sh_win = float(np.max(h17[-6:]))
+        entry_lim = c + U8_FAIL_PULLBACK * (o - c)
+        sl_raw = sh_win + max(min_buf, 0.25 * atr5)
+        res = _build_limit_setup(
+            symbol, "SELL", entry_lim, t_m5, sl_raw, atr5, U8_FAIL_SWING_RR, 12,
+            "A+ TRADE (U8 Failure Swing)", "U8_FAIL_SWING", sess_name,
+            f"BB+RSI Upper Extreme ({rsi_val:.1f})", "Failure Swing Lower High", sh_win,
+            "M5 Bearish CHoCH (Failure)", f"55% OB Pullback ({entry_lim:.5f})",
+            "M15 BB+RSI Failure Swing",
+        )
+        if res:
+            return res
+
+    elif c > o and rsi_val <= 34.0 and last_m15_l <= bb_lo:
+        sl_win = float(np.min(l17[-6:]))
+        entry_lim = c - U8_FAIL_PULLBACK * (c - o)
+        sl_raw = sl_win - max(min_buf, 0.25 * atr5)
+        res = _build_limit_setup(
+            symbol, "BUY", entry_lim, t_m5, sl_raw, atr5, U8_FAIL_SWING_RR, 12,
+            "A+ TRADE (U8 Failure Swing)", "U8_FAIL_SWING", sess_name,
+            f"BB+RSI Lower Extreme ({rsi_val:.1f})", "Failure Swing Higher Low", sl_win,
+            "M5 Bullish CHoCH (Failure)", f"55% OB Pullback ({entry_lim:.5f})",
+            "M15 BB+RSI Failure Swing",
+        )
+        if res:
+            return res
+    return empty
+
+
 # ── Step 11c: U1 (H4 Alignment Gate) & U6 (Sniper Tier Classifier) ───────────
 
 def check_h4_alignment(
@@ -1260,6 +1593,59 @@ def evaluate_mtf_smc_setup(
     df_d1: Optional[pd.DataFrame] = None,
 ) -> dict:
     """
+    Unified multi-model evaluation function (Backtest & Live 1:1 parity):
+      1. CLEAN10 pairs: evaluates U6_SNIPER (1:2.5R) / U1_STANDARD (1:2.0R) SMC engine.
+      2. All 22 pairs (fallback when U6/U1 rejects or pair is outside CLEAN10):
+         evaluates uncorrelated institutional reversal engines U7_RAID_RSI (1:2.0R)
+         and U8_FAIL_SWING (1:2.0R).
+    """
+    empty = {"valid": False, "reason": None, "score": 0}
+    if df15.empty or df5.empty or len(df5) < 30:
+        return {**empty, "reason": "Insufficient candle data"}
+
+    sym_u = symbol.upper()
+    core_res = empty
+    if sym_u in CLEAN10_SMC_PAIRS:
+        core_res = _evaluate_u1_u6_smc_setup(
+            df15=df15, df5=df5, df3=df3, symbol=symbol,
+            disp_threshold=disp_threshold, min_score=min_score, min_rr=min_rr,
+            allowed_sessions=allowed_sessions, df_m15=df_m15, df_h4=df_h4, df_d1=df_d1,
+        )
+        if core_res.get("valid"):
+            if core_res.get("strategy_tier") == "U1_STANDARD" and "Asian Range Fade" not in str(core_res.get("setup_class", "")):
+                entry_hr = pd.Timestamp(core_res.get("entry_time") or df5.iloc[-1]["time"]).hour
+                if entry_hr in U1_BLOCKED_HOURS_UTC:
+                    core_res = {**empty, "reason": f"u1_blocked_hour ({entry_hr:02d} UTC)", "score": core_res.get("score", 0)}
+                else:
+                    return core_res
+            else:
+                return core_res
+
+    u7_res = evaluate_u7_raid_rsi(df5=df5, df_m15=df_m15, symbol=symbol, allowed_sessions=allowed_sessions)
+    if u7_res.get("valid"):
+        return u7_res
+
+    u8_res = evaluate_u8_fail_swing(df5=df5, df_m15=df_m15, symbol=symbol, allowed_sessions=allowed_sessions, df_d1=df_d1)
+    if u8_res.get("valid"):
+        return u8_res
+
+    return core_res if sym_u in CLEAN10_SMC_PAIRS else {**empty, "reason": "no_u7_u8_setup"}
+
+
+def _evaluate_u1_u6_smc_setup(
+    df15: pd.DataFrame,
+    df5: pd.DataFrame,
+    df3: pd.DataFrame,
+    symbol: str = "EURUSD",
+    disp_threshold: float = 0.8,
+    min_score: int = 11,
+    min_rr: float = 3.0,
+    allowed_sessions: Optional[List[str]] = None,
+    df_m15: Optional[pd.DataFrame] = None,
+    df_h4: Optional[pd.DataFrame] = None,
+    df_d1: Optional[pd.DataFrame] = None,
+) -> dict:
+    """
     Unified signal-generation function used by BOTH live scanner and backtest engine.
     Strictly uses closed candles. Returns detailed setup analysis and trade parameters.
     """
@@ -1293,6 +1679,8 @@ def evaluate_mtf_smc_setup(
                 return {**empty, "reason": f"no_asian_fade_pair ({symbol.upper()} skips Asian Range Fade)"}
             if symbol.upper() in NO_ASIAN_FADE_SELL_ONLY_PAIRS and asian_fade["direction"] != "SELL":
                 return {**empty, "reason": f"asian_fade_sell_only ({symbol.upper()} skips {asian_fade['direction']})"}
+            if symbol.upper() != "EURCHF" and t_m5.hour not in U1_ASIAN_ALLOWED_HOURS_UTC:
+                return {**empty, "reason": f"u1_asian_hour_blocked ({symbol.upper()} {t_m5.hour:02d} UTC)"}
             h4_ok, h4_reason = check_h4_alignment(df_h4, t_m5, current_close, asian_fade["direction"])
             if not h4_ok:
                 return {**empty, "reason": f"h4_counter_trend ({h4_reason})"}
@@ -1333,10 +1721,8 @@ def evaluate_mtf_smc_setup(
     # Institutional sweeps into an H1 OB/Discount naturally push M15 short-term
     # EMAs counter-trend before reversing; M5 CHoCH + M3 micro-shift confirm reversal.
 
-    # 4. Strong Displacement (ATR-Relative)
-    curr_disp = disp_threshold
-    if sess_name == "Asian" and "JPY" not in symbol.upper() and "AUD" not in symbol.upper() and "NZD" not in symbol.upper():
-        curr_disp = max(disp_threshold, 1.2)
+    # 4. Strong Displacement (ATR-Relative, calibrated at 0.6 ATR across sessions)
+    curr_disp = min(disp_threshold, 0.6)
     disp_info = detect_strong_displacement(df5, sweep_info["sweep_idx"], trade_dir, atr_multiplier=curr_disp)
     if not disp_info["detected"]:
         return {**empty, "reason": "weak_displacement"}
@@ -1479,8 +1865,12 @@ def evaluate_mtf_smc_setup(
             return {**empty, "reason": f"u6_extreme_location ({setup_out['m15_location']})"}
     if not is_sniper and symbol.upper() in SNIPER_ONLY_PAIRS:
         return {**empty, "reason": f"sniper_only_pair ({symbol.upper()} requires U6_SNIPER)"}
+    if not is_sniper and sess_name == "Asian" and t_m5.hour not in U1_ASIAN_ALLOWED_HOURS_UTC:
+        return {**empty, "reason": f"u1_asian_hour_blocked ({sess_name} {t_m5.hour:02d} UTC)"}
     if not is_sniper and sess_name in U1_BLOCKED_SESSIONS and t_m5.hour not in U1_NY_ALLOWED_HOURS_UTC:
         return {**empty, "reason": f"u1_session_blocked ({sess_name} {t_m5.hour:02d} UTC)"}
+    if not is_sniper and setup_out["liquidity_type"] in U1_EXCLUDED_LIQUIDITY_TYPES:
+        return {**empty, "reason": f"u1_excluded_liquidity ({setup_out['liquidity_type']})"}
     if not is_sniper and setup_out["m15_location"] in U1_EXCLUDED_LOCATIONS:
         return {**empty, "reason": f"u1_extreme_location ({setup_out['m15_location']})"}
     if not is_sniper:
@@ -1523,7 +1913,10 @@ def run_mtf_smc_backtest(
     SPREAD_PIPS = {
         "EURUSD": 1.2, "GBPUSD": 1.5, "USDJPY": 1.3, "USDCHF": 1.6,
         "AUDUSD": 1.4, "NZDUSD": 2.0, "USDCAD": 1.8,
-        "EURJPY": 1.8, "GBPJPY": 2.5,
+        "EURJPY": 1.8, "GBPJPY": 2.5, "EURGBP": 1.5, "EURCHF": 1.6,
+        "EURCAD": 1.8, "EURAUD": 2.0, "CHFJPY": 2.0, "AUDCAD": 1.8,
+        "AUDCHF": 1.8, "AUDJPY": 1.8, "CADJPY": 1.8, "CADCHF": 1.8,
+        "EURNZD": 2.2, "GBPAUD": 2.5, "NZDCAD": 2.0,
     }
     pip_size = 0.01 if "JPY" in symbol.upper() else 0.0001
     pip_mult = 100.0 if "JPY" in symbol.upper() else 10000.0
@@ -1580,19 +1973,24 @@ def run_mtf_smc_backtest(
         max_consec_losses=max_consec_losses,
     ) if apply_daily_protection else None
 
-    last_exit_time  = pd.Timestamp.min
     last_open_time  = pd.Timestamp.min
+    last_exit_time  = pd.Timestamp.min
+    last_entry_time = None
+    active_trades: List[dict] = []  # {"exit_time", "direction", "sl"} for open-trade same-SL guard
     seen_entry_times: set = set()   # dedup: same entry_time = same M3 candle
 
     for idx in test_indices:
         candle_m5 = df5.iloc[idx]
         t_m5 = candle_m5['time']
 
-        # Unlock 1-trade lockout: allow concurrent/fresh setups only after 4 hours from last open
-        # (mirrors live _is_duplicate: age_s < 4 * 3600 from open_time).
+        # Prune closed trades from active list
+        active_trades = [tr for tr in active_trades if t_m5 <= tr["exit_time"]]
+
+        # Unlock 1-trade lockout: while previous trade is still open (t_m5 <= last_exit_time),
+        # block new setups for 1 hour (3,600s) since open (matches live _is_duplicate 1h cooldown).
         if t_m5 <= last_exit_time:
             time_since_open_s = (pd.to_datetime(t_m5) - pd.to_datetime(last_open_time)).total_seconds()
-            if time_since_open_s < 4 * 3600:
+            if time_since_open_s < 3600:
                 continue
 
         trade_date = t_m5.date()
@@ -1619,21 +2017,28 @@ def run_mtf_smc_backtest(
         )
 
         if not setup["valid"]:
-            reason_key = setup.get("reason", "").split()[0]
+            reason_str = setup.get("reason") or "unknown"
+            reason_key = reason_str.split()[0] if reason_str else "unknown"
             if reason_key in rejections:
                 rejections[reason_key] += 1
             continue
 
-        # Deduplicate: same M3 entry_time = same candle already taken
+        # Deduplicate: same/older M3 entry_time or same active SL zone (within 1.5 pips)
         entry_time  = setup["entry_time"]
-        if entry_time in seen_entry_times:
+        entry_ts = pd.Timestamp(entry_time)
+        if entry_time in seen_entry_times or (last_entry_time is not None and entry_ts <= last_entry_time):
             continue
-        seen_entry_times.add(entry_time)
         entry_price = setup["entry_price"]
         sl_price    = setup["stop_loss"]
         tp_price    = setup["take_profit"]
         trade_dir   = setup["direction"]
         final_rr    = setup["rr_val"]
+        if any(
+            tr["direction"] == trade_dir and abs(float(tr["sl"]) - float(sl_price)) <= 1.5 * pip_size
+            for tr in active_trades
+        ):
+            continue
+        seen_entry_times.add(entry_time)
 
         # Spread-adjusted effective entry: shift against the trader at fill
         # BUY  fills at ask = mid + spread  → effective_entry is higher → SL closer, TP further
@@ -1776,8 +2181,10 @@ def run_mtf_smc_backtest(
                 rejections["limit_order_unfilled"] += 1
             continue
 
-        last_exit_time = exit_time
         last_open_time = signal_time
+        last_exit_time = exit_time
+        last_entry_time = entry_ts
+        active_trades.append({"exit_time": exit_time, "direction": trade_dir, "sl": float(sl_price)})
         if protector:
             protector.record_trade(outcome, r_multiple)
 

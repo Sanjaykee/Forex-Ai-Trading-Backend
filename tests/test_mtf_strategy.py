@@ -370,9 +370,11 @@ def test_classify_u6_sniper_tier_criteria():
     assert mult == 2.0
     assert tier == "U6_SNIPER"
 
-    # EURGBP, EURCHF, EURCAD, USDCAD -> now in SNIPER_PAIRS (U6_SNIPER)
-    for sp in ("EURGBP", "EURCHF", "EURCAD", "USDCAD"):
+    # EURCHF, EURCAD, USDCAD -> remain in SNIPER_PAIRS (U6_SNIPER); EURGBP & EURJPY moved to U1/excluded
+    for sp in ("EURCHF", "EURCAD", "USDCAD"):
         assert classify_u6_sniper_tier(sp, base_setup, df_d1, t_m5) == (True, 2.0, "U6_SNIPER")
+    for non_sp in ("EURGBP", "EURJPY"):
+        assert classify_u6_sniper_tier(non_sp, base_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
 
     # USDJPY & NZDUSD not in SNIPER_PAIRS -> U1_STANDARD
     assert classify_u6_sniper_tier("USDJPY", base_setup, df_d1, t_m5) == (False, 1.0, "U1_STANDARD")
@@ -398,29 +400,37 @@ def test_classify_u6_sniper_tier_criteria():
 def test_option_b_excludes_audusd_and_gbpjpy():
     from app.signals.scanner import PAIRS as SCANNER_PAIRS, MIN_RR_AFTER_FILL
     from app.mt5.source_router import PAIRS as ROUTER_PAIRS
-    assert len(SCANNER_PAIRS) == 10
-    for excluded in ("AUDUSD", "GBPJPY", "AUDJPY", "CADJPY", "USDJPY", "NZDUSD"):
+    from app.analysis.smc.mtf_strategy import CLEAN10_SMC_PAIRS
+    assert len(SCANNER_PAIRS) == 16
+    for excluded in ("AUDUSD", "AUDJPY", "CADJPY", "NZDCAD", "CHFJPY", "EURGBP"):
         assert excluded not in SCANNER_PAIRS
-    for included in ("EURGBP", "EURCHF", "EURCAD", "USDCAD", "EURAUD", "CHFJPY"):
+        assert excluded not in CLEAN10_SMC_PAIRS
+    for u7_only in ("GBPJPY", "USDJPY", "NZDUSD", "GBPAUD"):
+        assert u7_only not in CLEAN10_SMC_PAIRS
+        assert u7_only in SCANNER_PAIRS
+    for included in ("EURCHF", "EURCAD", "USDCAD", "EURAUD"):
         assert included in SCANNER_PAIRS
+        assert included in CLEAN10_SMC_PAIRS
     assert SCANNER_PAIRS == ROUTER_PAIRS
     assert MIN_RR_AFTER_FILL <= 2.0
 
     from app.analysis.smc.mtf_strategy import (
         SNIPER_ONLY_PAIRS, SNIPER_PAIRS, LONDON_ONLY_U1_PAIRS, NO_ASIAN_FADE_PAIRS,
         ASIAN_FADE_ALLOWED_PAIRS, NO_ASIAN_FADE_SELL_ONLY_PAIRS,
-        U6_EXCLUDED_LIQUIDITY_TYPES, U6_EXCLUDED_LOCATIONS, U1_EXCLUDED_LOCATIONS,
-        U1_D1_ADX_MIN, U1_RR_TARGET, U1_BLOCKED_SESSIONS, ALLOWED_SESSIONS,
+        U6_EXCLUDED_LIQUIDITY_TYPES, U1_EXCLUDED_LIQUIDITY_TYPES,
+        U6_EXCLUDED_LOCATIONS, U1_EXCLUDED_LOCATIONS,
+        U1_D1_ADX_MIN, U1_RR_TARGET, U1_BLOCKED_SESSIONS,
+        U1_ASIAN_ALLOWED_HOURS_UTC, U1_NY_ALLOWED_HOURS_UTC, ALLOWED_SESSIONS,
         _apply_u1_rr, _u1_d1_adx_min,
     )
-    assert SNIPER_ONLY_PAIRS == {"EURCAD", "EURUSD", "EURJPY"}
+    assert SNIPER_ONLY_PAIRS == {"EURCAD", "EURUSD", "USDCHF"}
     assert SNIPER_ONLY_PAIRS.issubset(SNIPER_PAIRS)
-    assert LONDON_ONLY_U1_PAIRS == set()
+    assert LONDON_ONLY_U1_PAIRS == {"EURAUD", "CHFJPY"}
     assert ASIAN_FADE_ALLOWED_PAIRS == {"EURGBP", "EURCHF", "GBPUSD"}
     assert NO_ASIAN_FADE_SELL_ONLY_PAIRS == {"GBPUSD"}
     assert {"EURUSD", "EURCAD", "EURAUD", "CHFJPY", "USDCAD", "USDCHF", "EURJPY"}.issubset(NO_ASIAN_FADE_PAIRS)
-    assert "Major M5 Swing Low (SSL)" in U6_EXCLUDED_LIQUIDITY_TYPES
-    assert "M15 Swing Low (SSL)" in U6_EXCLUDED_LIQUIDITY_TYPES
+    assert {"Major M5 Swing Low (SSL)", "M15 Swing Low (SSL)", "Equal Lows (EQL SSL)", "Asian Session Low (SSL)"}.issubset(U6_EXCLUDED_LIQUIDITY_TYPES)
+    assert {"Major M5 Swing Low (SSL)", "Equal Highs (EQH BSL)"}.issubset(U1_EXCLUDED_LIQUIDITY_TYPES)
     assert U6_EXCLUDED_LOCATIONS == {"DEEP PREMIUM", "DEEP DISCOUNT"}
     assert U1_EXCLUDED_LOCATIONS == {"DEEP DISCOUNT"}
     assert U1_D1_ADX_MIN == 18.0
@@ -428,7 +438,9 @@ def test_option_b_excludes_audusd_and_gbpjpy():
     assert _u1_d1_adx_min("EURCHF") == 18.0
     assert _u1_d1_adx_min("EURJPY") == 18.0
     assert U1_RR_TARGET == 2.0
-    assert U1_BLOCKED_SESSIONS == set()
+    assert U1_ASIAN_ALLOWED_HOURS_UTC == {0, 1, 2}
+    assert U1_BLOCKED_SESSIONS == {"New York"}
+    assert U1_NY_ALLOWED_HOURS_UTC == {12, 14, 16}
     assert ALLOWED_SESSIONS == {"Asian": (0, 6), "London": (6, 12), "New York": (12, 17)}
     assert validate_session(pd.Timestamp("2026-07-15 04:30:00")) == (True, "Asian")
 
@@ -463,3 +475,190 @@ def test_h1_ema_fallback_in_get_m15_bias():
     res = get_m15_bias(df)
     assert res["bias"] == "BULLISH"
     assert res["is_valid"] is True
+
+
+def test_backtest_1h_lockout_and_same_sl_dedup(monkeypatch):
+    """While an active trade is open for >1h, backtest blocks new setups during the 1h cooldown,
+    blocks backward M3 entry_time, and blocks same-SL zone duplicates while allowing distinct >1h setups."""
+    import app.analysis.smc.mtf_strategy as strat
+
+    n = 120
+    times = pd.date_range("2026-12-07 00:00", periods=n, freq="5min")
+    df5 = pd.DataFrame({
+        "time": times,
+        "open": np.full(n, 1.0830),
+        "high": np.full(n, 1.0831),
+        "low": np.full(n, 1.0820),
+        "close": np.full(n, 1.0825),
+    })
+    df5.loc[115, "high"] = 1.0850
+    df15 = _make_df(n=40, freq="1h", trend="down", start="2026-12-05 00:00")
+    df3 = pd.DataFrame({
+        "time": pd.date_range("2026-12-07 00:00", periods=n * 2, freq="3min"),
+        "open": np.full(n * 2, 1.0830),
+        "high": np.full(n * 2, 1.0831),
+        "low": np.full(n * 2, 1.0820),
+        "close": np.full(n * 2, 1.0825),
+    })
+    df3.loc[df3["time"] >= times[115], "high"] = 1.0850
+
+    eval_times = []
+
+    def _base_setup(symbol, entry_time, sl):
+        return {
+            "valid": True, "symbol": symbol, "direction": "SELL",
+            "entry_price": 1.0823, "entry_time": entry_time,
+            "stop_loss": sl, "take_profit": 1.0788, "rr_val": 2.5,
+            "score": 12, "setup_class": "A+ TRADE", "strategy_tier": "U6_SNIPER",
+            "is_sniper": True, "risk_multiplier": 2.0, "session": "Asian",
+            "m15_bias": "BEARISH", "m15_location": "PREMIUM",
+            "liquidity_type": "Equal Highs (EQH BSL)", "sweep_price": 1.0835,
+            "choch_type": "Bearish CHoCH/BOS Break", "ob_zone": "OB",
+            "fvg_overlap": False, "m3_trigger": "M3 Micro-Sweep + Bearish CHoCH",
+            "disp_ratio": 1.0,
+        }
+
+    def _fake_eval(df15, df5, df3, symbol="EURUSD", **kwargs):
+        t = df5.iloc[-1]["time"]
+        eval_times.append(t)
+        if t == times[42]:  # 03:30 UTC
+            return _base_setup(symbol, times[42], 1.08371)
+        if t == times[54]:  # 04:30 UTC (1h later): same SL -> blocked
+            return _base_setup(symbol, times[54], 1.08371)
+        if t == times[55]:  # 04:35 UTC: backward M3 entry_time -> blocked
+            return _base_setup(symbol, times[40], 1.08450)
+        if t == times[56]:  # 04:40 UTC: >=1h, newer M3, distinct SL -> allowed!
+            return _base_setup(symbol, times[56], 1.08450)
+        return {"valid": False, "reason": "no_setup", "score": 0}
+
+    monkeypatch.setattr(strat, "evaluate_mtf_smc_setup", _fake_eval)
+    res = run_mtf_smc_backtest(
+        df15=df15, df5=df5, df3=df3,
+        symbol="EURUSD", start_date="2026-12-07", end_date="2026-12-07",
+        apply_daily_protection=False,
+    )
+    assert len(res["all_trades"]) == 2
+    assert pd.Timestamp(times[43]) not in eval_times  # 03:35 blocked (<1h)
+    assert pd.Timestamp(times[54]) in eval_times      # 04:30 evaluated (>=1h)
+    assert res["all_trades"][1]["stop_loss"] == 1.08450
+
+
+def test_live_is_duplicate_1h_cooldown_and_same_sl_dedup():
+    """Verify live _is_duplicate blocks <1h cooldown AND same-SL zones while allowing distinct >1h setups."""
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+    from app.db.database import Base
+    from app.db import models
+    from app.signals.auto_scanner import _is_duplicate
+
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+    db = Session()
+    try:
+        user = models.User(email="dup@example.com", password_hash="x", full_name="Dup")
+        db.add(user)
+        db.commit()
+        db.refresh(user)
+
+        t1 = models.Trade(
+            user_id=user.id,
+            symbol="EURUSD",
+            direction="SELL",
+            entry_price=1.08233,
+            stop_loss=1.08371,
+            take_profit=1.07888,
+            lot_size=0.01,
+            risk_usd=1.38,
+            result="OPEN",
+            open_time=datetime.now(timezone.utc) - timedelta(minutes=5),
+        )
+        db.add(t1)
+        db.commit()
+
+        # <1h blocked regardless of SL/M3 timestamp
+        assert _is_duplicate(db, user.id, "EURUSD", "SELL", m3_trigger_ts="2026-12-07 03:21:00", sl=1.08450) is True
+
+        # >1h but same SL zone (1.08371) -> still blocked
+        t1.open_time = datetime.now(timezone.utc) - timedelta(hours=1, minutes=5)
+        db.commit()
+        assert _is_duplicate(db, user.id, "EURUSD", "SELL", m3_trigger_ts="2026-12-07 04:30:00", sl=1.08371) is True
+
+        # >1h with distinct SL zone (1.08450) -> allowed
+        assert _is_duplicate(db, user.id, "EURUSD", "SELL", m3_trigger_ts="2026-12-07 04:30:00", sl=1.08450) is False
+    finally:
+        db.close()
+
+
+def test_u7_raid_rsi_and_u8_fail_swing_unit_guards():
+    """Verify U7_RAID_RSI and U8_FAIL_SWING block 00:00 rollover and preserve >= 1:2.0 RR."""
+    from app.analysis.smc.mtf_strategy import evaluate_u7_raid_rsi, evaluate_u8_fail_swing
+
+    # Synthetic rising M15 data -> RSI >= 70 & above BB(20, 2.0)
+    m15_t = pd.date_range("2026-07-15 00:00:00", periods=40, freq="15min")
+    m15_c = np.linspace(1.1000, 1.1120, 40)
+    df_m15 = pd.DataFrame({
+        "time": m15_t, "open": m15_c - 0.0002, "high": m15_c + 0.0014,
+        "low": m15_c - 0.0004, "close": m15_c,
+    })
+
+    # 1. Rollover hour 00:xx UTC must be rejected by both U7 & U8
+    m5_t0 = pd.date_range("2026-07-15 00:00:00", periods=35, freq="5min")
+    m5_t0 = m5_t0 - pd.Timedelta(minutes=m5_t0[-1].hour * 60)  # end at 00:xx
+    df5_00 = pd.DataFrame({
+        "time": m5_t0, "open": np.full(35, 1.1100), "high": np.full(35, 1.1110),
+        "low": np.full(35, 1.1095), "close": np.full(35, 1.1102),
+    })
+    assert evaluate_u7_raid_rsi(df5_00, df_m15, "AUDCHF")["valid"] is False
+    assert evaluate_u8_fail_swing(df5_00, df_m15, "AUDCHF")["valid"] is False
+
+    # 2. Construct valid U7_RAID_RSI Asian High sweep + CHoCH at 08:30 UTC (SL <= 20p)
+    m5_t = pd.date_range("2026-07-15 01:00:00", periods=91, freq="5min")  # ends 08:30 UTC
+    o = np.full(91, 1.1060)
+    h = np.full(91, 1.1063)
+    l = np.full(91, 1.1058)
+    c = np.full(91, 1.1061)
+    # Asian High (01-05 UTC) capped at 1.1066
+    h[10] = 1.1066
+    # Bar 88 sweeps Asian High by 1.1p (1.1077) and closes back inside; Bar 90 breaks 5-bar low 1.1058
+    h[88] = 1.1077; c[88] = 1.1065
+    o[90] = 1.1065; h[90] = 1.1066; l[90] = 1.1050; c[90] = 1.1051
+    df5_raid = pd.DataFrame({"time": m5_t, "open": o, "high": h, "low": l, "close": c})
+    u7 = evaluate_u7_raid_rsi(df5_raid, df_m15, "AUDCHF")
+    assert u7["valid"] is True
+    assert u7["strategy_tier"] == "U7_RAID_RSI"
+    assert u7["rr_val"] == 2.0
+    assert u7["direction"] == "SELL"
+    assert u7["entry_price"] > c[90]  # 65% pullback limit above bearish close
+
+    # 3. Construct valid U8_FAIL_SWING lower-high failure + CHoCH at 08:30 UTC
+    o2 = np.full(91, 1.1060); h2 = np.full(91, 1.1063); l2 = np.full(91, 1.1058); c2 = np.full(91, 1.1061)
+    h2[80] = 1.1072  # prior peak in [-17:-6]
+    h2[88] = 1.1068  # lower-high peak in [-6:]
+    o2[90] = 1.1065; h2[90] = 1.1066; l2[90] = 1.1050; c2[90] = 1.1051
+    df5_fail = pd.DataFrame({"time": m5_t, "open": o2, "high": h2, "low": l2, "close": c2})
+    u8 = evaluate_u8_fail_swing(df5_fail, df_m15, "AUDCHF")
+    assert u8["valid"] is True
+    assert u8["strategy_tier"] == "U8_FAIL_SWING"
+    assert u8["rr_val"] == 2.0
+    assert u8["direction"] == "SELL"
+
+    # 4. U8 BUY during London (08:30 UTC) must be blocked
+    m15_dn = pd.DataFrame({
+        "time": m15_t, "open": np.linspace(1.1120, 1.1000, 40) + 0.0002,
+        "high": np.linspace(1.1120, 1.1000, 40) + 0.0004,
+        "low": np.linspace(1.1120, 1.1000, 40) - 0.0008,
+        "close": np.linspace(1.1120, 1.1000, 40),
+    })
+    ob = np.full(91, 1.1060); hb = np.full(91, 1.1063); lb = np.full(91, 1.1058); cb = np.full(91, 1.1059)
+    lb[80] = 1.1045; lb[88] = 1.1050
+    ob[90] = 1.1052; hb[90] = 1.1068; lb[90] = 1.1051; cb[90] = 1.1066
+    df5_buy_lon = pd.DataFrame({"time": m5_t, "open": ob, "high": hb, "low": lb, "close": cb})
+    assert evaluate_u8_fail_swing(df5_buy_lon, m15_dn, "AUDCHF")["valid"] is False
+
+

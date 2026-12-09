@@ -52,10 +52,13 @@ CACHE_TAIL_FETCH = 6
 
 logger = logging.getLogger(__name__)
 
-# E2 + #8b Clean 10 Pairs (8 core SNIPER_PAIRS with EURCAD Sniper-Only + EURAUD/CHFJPY London-Only U1)
-PAIRS = ["EURUSD", "GBPUSD", "USDCHF", "USDCAD",
-         "EURJPY", "EURGBP", "EURCHF", "EURCAD",
-         "EURAUD", "CHFJPY"]
+# Multi-Model 16-Pair Universe (AUDUSD, AUDJPY, CADJPY, NZDCAD, CHFJPY, EURGBP removed; U6/U1 gated internally to CLEAN10_SMC_PAIRS; U7/U8 scan all 16 pairs)
+PAIRS = [
+    "EURUSD", "GBPUSD", "USDCHF", "USDCAD",
+    "EURJPY", "EURCHF", "EURCAD", "EURAUD",
+    "USDJPY", "NZDUSD", "AUDCAD", "AUDCHF",
+    "GBPJPY", "CADCHF", "EURNZD", "GBPAUD",
+]
 
 HTF_MAP = {"M3": "M15", "M5": "H1", "M15": "H4"}
 
@@ -725,7 +728,10 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
 SPREAD_PIPS: dict = {
     "EURUSD": 1.2, "GBPUSD": 1.5, "USDJPY": 1.3, "USDCHF": 1.6,
     "AUDUSD": 1.4, "NZDUSD": 2.0, "USDCAD": 1.8,
-    "EURJPY": 1.8, "GBPJPY": 2.5,
+    "EURJPY": 1.8, "GBPJPY": 2.5, "EURGBP": 1.5, "EURCHF": 1.6,
+    "EURCAD": 1.8, "EURAUD": 2.0, "CHFJPY": 2.0, "AUDCAD": 1.8,
+    "AUDCHF": 1.8, "AUDJPY": 1.8, "CADJPY": 1.8, "CADCHF": 1.8,
+    "EURNZD": 2.2, "GBPAUD": 2.5, "NZDCAD": 2.0,
 }
 
 

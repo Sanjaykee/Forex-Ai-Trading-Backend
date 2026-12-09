@@ -33,7 +33,7 @@ def test_user_strategy_models_crud_and_extensibility():
     try:
         # Initial seed creates both default models
         rows = crud.get_user_strategy_models(db, user.id)
-        assert [r.model_code for r in rows] == ["U6_SNIPER", "U1_STANDARD"]
+        assert [r.model_code for r in rows] == ["U6_SNIPER", "U1_STANDARD", "U7_RAID_RSI", "U8_FAIL_SWING"]
         assert all(r.is_enabled for r in rows)
         u1_default = crud.resolve_model_execution_policy(db, user.id, "U1_STANDARD")
         assert u1_default["rr_ratio"] == 2.0
@@ -64,7 +64,7 @@ def test_user_strategy_models_crud_and_extensibility():
             ],
         )
         codes = [m.model_code for m in updated]
-        assert codes == ["U6_SNIPER", "U1_STANDARD", "U7_GOLD"]
+        assert codes == ["U6_SNIPER", "U1_STANDARD", "U7_RAID_RSI", "U8_FAIL_SWING", "U7_GOLD"]
         u7_policy = crud.resolve_model_execution_policy(db, user.id, "U7_GOLD")
         assert u7_policy["is_enabled"] is True
         assert u7_policy["risk_usd"] == 1.5
@@ -77,8 +77,8 @@ def test_settings_routes_persist_strategy_models_without_overwriting():
     try:
         # Initial GET returns auto-seeded strategy_models
         data1 = get_settings(db=db, user=user)
-        assert len(data1["strategy_models"]) == 2
-        assert {m["model_code"] for m in data1["strategy_models"]} == {"U6_SNIPER", "U1_STANDARD"}
+        assert len(data1["strategy_models"]) == 4
+        assert {m["model_code"] for m in data1["strategy_models"]} == {"U6_SNIPER", "U1_STANDARD", "U7_RAID_RSI", "U8_FAIL_SWING"}
 
         # PUT updates strategy_models cleanly
         update_settings(
