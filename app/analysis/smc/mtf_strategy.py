@@ -40,6 +40,7 @@ ALL22_FOREX_PAIRS = [
     "USDJPY", "NZDUSD", "AUDCAD", "AUDCHF", "GBPJPY", "CADCHF", "EURNZD", "GBPAUD",
 ]
 U7_EXCLUDED_PAIRS = {"EURGBP"}
+U8_EXCLUDED_PAIRS = {"EURNZD", "EURCAD", "EURUSD"}
 SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURCHF", "EURCAD", "USDCAD"}
 # Pairs that only qualify for U6_SNIPER (weak in U1_STANDARD; skipped if setup is U1_STANDARD)
 SNIPER_ONLY_PAIRS = {"EURCAD", "EURUSD", "USDCHF"}
@@ -1374,6 +1375,8 @@ def evaluate_u8_fail_swing(
       5. Deep OB Limit Entry (55% pullback into displacement candle), SL past failure swing extreme.
     """
     empty = {"valid": False, "reason": "no_u8_fail_swing", "score": 0}
+    if symbol.upper() in U8_EXCLUDED_PAIRS:
+        return empty
     if df5 is None or len(df5) < 30 or df_m15 is None or len(df_m15) < 26:
         return empty
 
@@ -1399,6 +1402,9 @@ def evaluate_u8_fail_swing(
     l17 = w17["low"].values.astype(float)
     # Cheap M5 Failure Swing + CHoCH check BEFORE touching M15
     if c < o:
+        # Block U8 SELL during Asian session (25.0% WR, -4.94R across 9M)
+        if sess_name == "Asian":
+            return empty
         if c >= float(np.min(l17[-5:-1])) or float(np.max(h17[-6:])) > float(np.max(h17[:-6])):
             return empty
     else:

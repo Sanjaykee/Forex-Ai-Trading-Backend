@@ -661,4 +661,13 @@ def test_u7_raid_rsi_and_u8_fail_swing_unit_guards():
     df5_buy_lon = pd.DataFrame({"time": m5_t, "open": ob, "high": hb, "low": lb, "close": cb})
     assert evaluate_u8_fail_swing(df5_buy_lon, m15_dn, "AUDCHF")["valid"] is False
 
+    # 5. U8_EXCLUDED_PAIRS (EURUSD/EURCAD/EURNZD) must be blocked
+    for ex_sym in ("EURUSD", "EURCAD", "EURNZD"):
+        assert evaluate_u8_fail_swing(df5_fail, df_m15, ex_sym)["valid"] is False
+
+    # 6. U8 SELL during Asian session (e.g., 03:30 UTC) must be blocked
+    df5_fail_asian = df5_fail.copy()
+    df5_fail_asian["time"] = pd.date_range("2026-07-14 20:00:00", periods=91, freq="5min")  # ends 03:30 UTC
+    assert evaluate_u8_fail_swing(df5_fail_asian, df_m15, "AUDCHF")["valid"] is False
+
 
