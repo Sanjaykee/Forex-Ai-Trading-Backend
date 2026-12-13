@@ -661,4 +661,40 @@ def test_u7_raid_rsi_and_u8_fail_swing_unit_guards():
     df5_buy_lon = pd.DataFrame({"time": m5_t, "open": ob, "high": hb, "low": lb, "close": cb})
     assert evaluate_u8_fail_swing(df5_buy_lon, m15_dn, "AUDCHF")["valid"] is False
 
+    # 5. U8_EXCLUDED_PAIRS (EURUSD/EURCAD/EURNZD) must be blocked
+    for ex_sym in ("EURUSD", "EURCAD", "EURNZD"):
+        assert evaluate_u8_fail_swing(df5_fail, df_m15, ex_sym)["valid"] is False
+
+    # 6. U8 SELL during Asian session (e.g., 03:30 UTC) must be blocked
+    df5_fail_asian = df5_fail.copy()
+    df5_fail_asian["time"] = pd.date_range("2026-07-14 20:00:00", periods=91, freq="5min")  # ends 03:30 UTC
+    assert evaluate_u8_fail_swing(df5_fail_asian, df_m15, "AUDCHF")["valid"] is False
+
+
+def test_mt5_server_time_normalized_to_utc():
+    import time as _time
+    from unittest.mock import MagicMock, patch
+    from app.mt5 import data_fetcher
+
+    now_utc_s = 1765450000.0  # arbitrary fixed UTC epoch
+    fake_tick = MagicMock(time=now_utc_s + 2 * 3600)  # MT5 broker is UTC+2
+    fake_mt5 = MagicMock()
+    fake_mt5.TIMEFRAME_M5 = 5
+    fake_mt5.symbol_info_tick.return_value = fake_tick
+    fake_mt5.copy_rates_from_pos.return_value = [
+        {"time": int(now_utc_s + 2 * 3600), "open": 1.1, "high": 1.11, "low": 1.09, "close": 1.105, "tick_volume": 100}
+    ]
+
+    orig_cached = data_fetcher._CACHED_BROKER_OFFSET_HOURS
+    try:
+        data_fetcher._CACHED_BROKER_OFFSET_HOURS = None
+        with patch.object(data_fetcher, "HAS_MT5", True), \
+             patch.object(data_fetcher, "mt5", fake_mt5), \
+             patch.object(data_fetcher.time, "time", return_value=now_utc_s):
+            assert data_fetcher._broker_utc_offset_hours("EURUSD") == 2
+            df = data_fetcher.get_candles("EURUSD", "M5", count=1)
+            assert int(df.iloc[0]["time"].timestamp()) == int(now_utc_s)
+    finally:
+        data_fetcher._CACHED_BROKER_OFFSET_HOURS = orig_cached
+
 

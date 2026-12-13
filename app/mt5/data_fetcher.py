@@ -8,8 +8,45 @@ except ImportError:
     mt5 = None
     HAS_MT5 = False
 
+import os
+import time
 import pandas as pd
-from datetime import datetime
+from datetime import datetime, timedelta
+
+_CACHED_BROKER_OFFSET_HOURS: int | None = None
+
+
+def _broker_utc_offset_hours(symbol: str = "EURUSD") -> int:
+    """Detect MT5 broker server UTC offset (e.g. +2 winter / +3 summer) safely.
+
+    MT5 `copy_rates_*` returns bar timestamps in broker server time, not UTC.
+    Auto-detects from live tick time vs system UTC epoch when market is open
+    (|diff| <= 14h), caches the result across weekend closes, and falls back
+    to MT5_BROKER_UTC_OFFSET_HOURS env var (default 2) if never seen live.
+    """
+    global _CACHED_BROKER_OFFSET_HOURS
+    env_off = os.environ.get("MT5_BROKER_UTC_OFFSET_HOURS")
+    if env_off is not None and env_off.strip() != "":
+        try:
+            return int(env_off.strip())
+        except ValueError:
+            pass
+
+    if HAS_MT5 and mt5 is not None:
+        try:
+            tick = mt5.symbol_info_tick(symbol) or mt5.symbol_info_tick("EURUSD")
+            if tick is not None and getattr(tick, "time", 0):
+                diff_s = float(tick.time) - time.time()
+                if abs(diff_s) <= 14 * 3600:
+                    off = int(round(diff_s / 3600.0))
+                    _CACHED_BROKER_OFFSET_HOURS = off
+                    return off
+        except Exception:
+            pass
+
+    if _CACHED_BROKER_OFFSET_HOURS is not None:
+        return _CACHED_BROKER_OFFSET_HOURS
+    return 2
 
 TIMEFRAMES = {
     "M1":  getattr(mt5, "TIMEFRAME_M1", 1) if mt5 else 1,
@@ -43,21 +80,27 @@ def get_candles(symbol: str, timeframe: str, count: int = 500) -> pd.DataFrame:
     if raw is None or len(raw) == 0:
         return pd.DataFrame()
     df = pd.DataFrame(raw)
-    df["time"] = pd.to_datetime(df["time"], unit="s")
+    offset_h = _broker_utc_offset_hours(symbol)
+    df["time"] = pd.to_datetime(df["time"], unit="s") - pd.Timedelta(hours=offset_h)
     df.rename(columns={"tick_volume": "volume"}, inplace=True)
     return df[["time", "open", "high", "low", "close", "volume"]]
 
 
 def get_candles_range(symbol: str, timeframe: str, from_date: datetime, to_date: datetime) -> pd.DataFrame:
-    """Fetch candles by date range using copy_rates_range — no count limit."""
+    """Fetch candles by date range (UTC) using copy_rates_range — no count limit."""
     if not HAS_MT5 or mt5 is None:
         return pd.DataFrame()
     tf  = TIMEFRAMES.get(timeframe, getattr(mt5, "TIMEFRAME_M15", 15))
-    raw = mt5.copy_rates_range(symbol, tf, from_date, to_date)
+    offset_h = _broker_utc_offset_hours(symbol)
+    raw = mt5.copy_rates_range(
+        symbol, tf,
+        from_date + timedelta(hours=offset_h),
+        to_date + timedelta(hours=offset_h),
+    )
     if raw is None or len(raw) == 0:
         return pd.DataFrame()
     df = pd.DataFrame(raw)
-    df["time"] = pd.to_datetime(df["time"], unit="s")
+    df["time"] = pd.to_datetime(df["time"], unit="s") - pd.Timedelta(hours=offset_h)
     df.rename(columns={"tick_volume": "volume"}, inplace=True)
     return df[["time", "open", "high", "low", "close", "volume"]]
 

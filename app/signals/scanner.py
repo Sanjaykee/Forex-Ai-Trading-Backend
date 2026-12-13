@@ -748,6 +748,14 @@ def _apply_spread(symbol: str, direction: str, entry: float) -> float:
     return round(entry - spread_price, 5)
 
 
+_last_evaluated_m5_time: dict = {}
+
+
+def get_last_evaluated_m5_time(symbol: str):
+    """Return the timestamp of the last closed M5 candle evaluated for symbol."""
+    return _last_evaluated_m5_time.get(symbol)
+
+
 def scan_pair_all_m5_candles(
     symbol: str,
     last_scanned_m5_time,
@@ -797,6 +805,8 @@ def scan_pair_all_m5_candles(
 
     if new_candles.empty:
         return []
+
+    _last_evaluated_m5_time[symbol] = df5_full.iloc[-1]["time"]
 
     signals = []
     for idx in new_candles.index:

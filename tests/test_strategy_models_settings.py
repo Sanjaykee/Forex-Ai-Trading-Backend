@@ -158,6 +158,15 @@ def test_backtest_trade_financials_uses_model_policies():
         assert fin_u6["lot"] == 0.03
         assert fin_u1["target_risk"] == 1.0
         assert fin_u1["lot"] == 0.01
+
+        # Wide SL (17p on USDCHF @ $1 risk -> >1.5x over-risk): must fall back to 0.01 lot matching live auto_scanner
+        wide_sl = {
+            "pair": "USDCHF", "direction": "BUY", "entry": 0.85671,
+            "stop_loss": 0.85501, "take_profit": 0.86011, "result": "WIN",
+            "strategy_tier": "U7_RAID_RSI", "is_sniper": False, "spread_pips": 1.6,
+        }
+        fin_wide = ryb.trade_financials(wide_sl)
+        assert fin_wide["lot"] == 0.01
     finally:
         ryb.MODEL_POLICIES = orig_policies
         ryb.RISK_USD = orig_risk
