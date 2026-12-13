@@ -1087,10 +1087,14 @@ async def auto_scan_loop():
             for symbol in _PAIRS:
                 # Collect all signals from every M5 candle that closed since last scan
                 try:
+                    from app.signals.scanner import get_last_evaluated_m5_time
                     pair_signals = scan_pair_all_m5_candles(
                         symbol,
                         last_scanned_m5_time=_pair_last_scanned_m5.get(symbol),
                     )
+                    eval_ts = get_last_evaluated_m5_time(symbol)
+                    if eval_ts is not None:
+                        _pair_last_scanned_m5[symbol] = _to_naive_utc_ts(eval_ts)
                 except Exception as e:
                     logger.error("[AutoScanner] scan_pair_all_m5_candles %s: %s", symbol, e)
                     continue
@@ -1099,11 +1103,6 @@ async def auto_scan_loop():
                     continue
 
                 _cycle_raw += len(pair_signals)
-
-                # Update last_scanned_m5_time to the last M5 candle evaluated
-                last_m5_ts = pair_signals[-1].get("m5_candle_time")
-                if last_m5_ts is not None:
-                    _pair_last_scanned_m5[symbol] = _to_naive_utc_ts(last_m5_ts)
 
                 for user in users:
                     if _api_health["paused"]:

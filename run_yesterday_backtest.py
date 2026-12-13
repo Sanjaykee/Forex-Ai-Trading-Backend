@@ -164,6 +164,8 @@ def trade_financials(t):
         lot = float(t["lot"])
     else:
         lot = calculate_lot_size(scaled_risk, entry, sl, SYM_INFO, symbol)
+        if not lot or lot <= 0:
+            lot = SYM_INFO["volume_min"]
 
     risk_amt  = actual_risk_usd(lot, entry, sl, symbol)
     reward_amt = round(lot * (tp_pips * pip_val), 2)
