@@ -209,9 +209,10 @@ def _load_live(symbol: str, tf: str, count: int) -> pd.DataFrame:
                 prev_wd = ts_series.iloc[i - 1].weekday()   # 4=Fri, 5=Sat, 6=Sun
                 prev_hr = ts_series.iloc[i - 1].hour
                 is_weekend_gap = (
-                    (prev_wd == 4 and (prev_hr >= 20 or tf in ("H4", "D1"))) or  # Friday last bar (H4=20:00, D1=00:00)
-                    prev_wd == 5 or                       # Saturday
-                    (prev_wd == 6 and prev_hr < 21)       # Sunday before 21:00
+                    (prev_wd == 4 and (prev_hr >= 20 or tf in ("H4", "D1"))) or  # Friday last bar
+                    (prev_wd == 3 and prev_hr >= 20 and tf == "D1") or           # Friday D1 opens 21:00/22:00 UTC Thu
+                    prev_wd == 5 or                                              # Saturday
+                    (prev_wd == 6 and prev_hr < 21)                              # Sunday before 21:00
                 )
                 is_daily_rollover = (prev_hr in (21, 22) and gap_min <= 20)
 
