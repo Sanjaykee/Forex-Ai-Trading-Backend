@@ -698,3 +698,25 @@ def test_mt5_server_time_normalized_to_utc():
         data_fetcher._CACHED_BROKER_OFFSET_HOURS = orig_cached
 
 
+def test_mtf_server_time_dst_aware_eet_to_utc():
+    """EET broker (+2 winter / +3 summer) must convert both July and Dec bars to True UTC."""
+    import pandas as pd
+    from datetime import datetime, timezone
+    from app.mt5 import data_fetcher
+
+    summer_broker = int(datetime(2026, 7, 15, 13, 0, tzinfo=timezone.utc).timestamp())
+    winter_broker = int(datetime(2026, 12, 11, 13, 15, tzinfo=timezone.utc).timestamp())
+
+    orig_cached = data_fetcher._CACHED_BROKER_OFFSET_HOURS
+    try:
+        data_fetcher._CACHED_BROKER_OFFSET_HOURS = 2
+        res = data_fetcher._normalize_broker_times(
+            pd.Series([summer_broker, winter_broker]),
+            offset_h=2,
+        )
+        assert res.iloc[0] == pd.Timestamp("2026-07-15 10:00:00")
+        assert res.iloc[1] == pd.Timestamp("2026-12-11 11:15:00")
+    finally:
+        data_fetcher._CACHED_BROKER_OFFSET_HOURS = orig_cached
+
+
