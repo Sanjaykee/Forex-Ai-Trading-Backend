@@ -800,9 +800,16 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
         actual_lots = result.get("actual_lots")   # confirmed broker lot size
         db_write_ok = result.get("db_write_ok", False)
 
-        # place_order() already updated the PENDING row to OPEN with ticket +
-        # fill_price + actual_lots. Refresh the local trade object to reflect that.
+        # Refresh local trade row (MetaApi may have updated it; local MT5 returns ticket directly)
         db.refresh(trade)
+        if ticket and not trade.mt5_ticket:
+            trade.mt5_ticket = ticket
+        if order_type == "ORDER_TYPE_MARKET":
+            trade.result = "OPEN"
+            if fill_price:
+                trade.actual_fill_price = float(fill_price)
+        if actual_lots:
+            trade.lot_size = float(actual_lots)
 
         # Write expected P&L onto the trade row using the same formula as backtest
         effective_entry = float(trade.actual_fill_price or entry_ref)
@@ -814,6 +821,7 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
         # trade monitor overwrites with actual broker P&L when trade closes.
         trade.profit_usd = reward_amt
         db.commit()
+        db_write_ok = bool(trade.mt5_ticket)
 
         fill_str = "%.5f" % fill_price if fill_price else "pending"
         db_str   = "db_ok" if db_write_ok else "db_FAILED"
