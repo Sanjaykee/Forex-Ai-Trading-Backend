@@ -72,6 +72,22 @@ TIMEFRAMES = {
     "MN":  getattr(mt5, "TIMEFRAME_MN1", 49153) if mt5 else 49153,
 }
 
+def _normalize_broker_times(ts_series: pd.Series, offset_h: int) -> pd.Series:
+    """Convert MT5 broker server timestamps to True UTC (DST-aware for EET +2/+3 brokers)."""
+    import os
+    dt = pd.to_datetime(ts_series, unit="s")
+    if offset_h in (2, 3) and not os.getenv("MT5_BROKER_UTC_OFFSET_HOURS"):
+        try:
+            return (
+                dt.dt.tz_localize("Europe/Athens", ambiguous=True, nonexistent="shift_forward")
+                .dt.tz_convert("UTC")
+                .dt.tz_localize(None)
+            )
+        except Exception:
+            pass
+    return dt - pd.Timedelta(hours=offset_h)
+
+
 def get_candles(symbol: str, timeframe: str, count: int = 500) -> pd.DataFrame:
     if not HAS_MT5 or mt5 is None:
         return pd.DataFrame()
@@ -81,7 +97,7 @@ def get_candles(symbol: str, timeframe: str, count: int = 500) -> pd.DataFrame:
         return pd.DataFrame()
     df = pd.DataFrame(raw)
     offset_h = _broker_utc_offset_hours(symbol)
-    df["time"] = pd.to_datetime(df["time"], unit="s") - pd.Timedelta(hours=offset_h)
+    df["time"] = _normalize_broker_times(df["time"], offset_h)
     df.rename(columns={"tick_volume": "volume"}, inplace=True)
     return df[["time", "open", "high", "low", "close", "volume"]]
 
@@ -92,15 +108,20 @@ def get_candles_range(symbol: str, timeframe: str, from_date: datetime, to_date:
         return pd.DataFrame()
     tf  = TIMEFRAMES.get(timeframe, getattr(mt5, "TIMEFRAME_M15", 15))
     offset_h = _broker_utc_offset_hours(symbol)
-    raw = mt5.copy_rates_range(
-        symbol, tf,
-        from_date + timedelta(hours=offset_h),
-        to_date + timedelta(hours=offset_h),
-    )
+    import os
+    if offset_h in (2, 3) and not os.getenv("MT5_BROKER_UTC_OFFSET_HOURS"):
+        # Pad query window to cover both EET (UTC+2) and EEST (UTC+3) across DST boundaries
+        q_from = from_date + timedelta(hours=2)
+        q_to = to_date + timedelta(hours=3)
+    else:
+        q_from = from_date + timedelta(hours=offset_h)
+        q_to = to_date + timedelta(hours=offset_h)
+    raw = mt5.copy_rates_range(symbol, tf, q_from, q_to)
     if raw is None or len(raw) == 0:
         return pd.DataFrame()
     df = pd.DataFrame(raw)
-    df["time"] = pd.to_datetime(df["time"], unit="s") - pd.Timedelta(hours=offset_h)
+    df["time"] = _normalize_broker_times(df["time"], offset_h)
+    df = df[(df["time"] >= from_date) & (df["time"] <= to_date)].reset_index(drop=True)
     df.rename(columns={"tick_volume": "volume"}, inplace=True)
     return df[["time", "open", "high", "low", "close", "volume"]]
 
