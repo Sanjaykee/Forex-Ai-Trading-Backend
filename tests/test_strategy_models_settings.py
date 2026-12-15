@@ -202,3 +202,39 @@ def test_overall_max_losses_day_enforced_across_all_pairs():
         assert "Overall" in reason
     finally:
         db.close()
+
+
+def test_per_session_loss_limits_enforced():
+    from datetime import datetime
+    from unittest.mock import patch
+    from app.db import crud, models
+    from app.signals import auto_scanner
+
+    db, user = _make_test_session()
+    try:
+        crud.upsert_setting(db, user.id, "max_trades_day", "10")
+        crud.upsert_setting(db, user.id, "max_losses_day", "6")
+        crud.upsert_setting(db, user.id, "max_consec_losses", "3")
+        crud.upsert_setting(db, user.id, "asian_max_losses", "1")
+        crud.upsert_setting(db, user.id, "london_max_losses", "2")
+        crud.upsert_setting(db, user.id, "newyork_max_losses", "3")
+
+        asian_time = datetime.utcnow().replace(hour=3, minute=0, second=0, microsecond=0)
+        db.add(models.Trade(
+            user_id=user.id, symbol="EURUSD", direction="BUY",
+            lot_size=0.01, entry_price=1.1, stop_loss=1.09, take_profit=1.12,
+            result="LOSS", open_time=asian_time,
+        ))
+        db.commit()
+
+        with patch.object(auto_scanner, "_get_session", return_value="Asian"):
+            ok, reason = auto_scanner._pair_can_trade(db, user.id, "GBPUSD")
+            assert ok is False
+            assert "Asian" in reason
+
+        with patch.object(auto_scanner, "_get_session", return_value="London"):
+            ok, reason = auto_scanner._pair_can_trade(db, user.id, "GBPUSD")
+            assert ok is True
+            assert reason == "ok"
+    finally:
+        db.close()

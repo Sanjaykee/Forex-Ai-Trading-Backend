@@ -20,9 +20,16 @@ def get_performance(db: Session = Depends(get_db), user=Depends(get_current_user
 
 @settings_router.get("/")
 def get_settings(db: Session = Depends(get_db), user=Depends(get_current_user)):
-    keys = ["max_risk_usd", "max_trades_day", "max_losses_day", "max_consec_losses", "rr_ratio",
+    keys = ["max_risk_usd", "max_trades_day", "max_losses_day", "max_consec_losses",
+            "asian_max_losses", "london_max_losses", "newyork_max_losses", "rr_ratio",
             "london_session", "newyork_session", "telegram_alerts", "data_source", "execution_mode"]
     res = {k: crud.get_setting(db, user.id, k) for k in keys}
+    if res.get("asian_max_losses") is None:
+        res["asian_max_losses"] = "1"
+    if res.get("london_max_losses") is None:
+        res["london_max_losses"] = "2"
+    if res.get("newyork_max_losses") is None:
+        res["newyork_max_losses"] = "3"
     res["mt5_login"] = user.mt5_login or ""
     res["mt5_server"] = user.mt5_server or ""
     res["telegram_chat_id"] = user.telegram_chat_id or ""
