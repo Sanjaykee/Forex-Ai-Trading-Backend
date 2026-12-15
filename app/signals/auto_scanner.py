@@ -313,11 +313,16 @@ _fired_this_session: set = set()
 
 # -- Timing helpers -----------------------------------------------------------
 
+M5_PERIOD_S = 300
+M5_SCAN_BUFFER_S = 3
+
+
 def _get_wait_seconds() -> int:
+    """Sleep until 3s after the next M5 candle close (:00:03, :05:03, :10:03...)."""
     now = datetime.now(timezone.utc)
     seconds_past_hour = now.minute * 60 + now.second
-    wait = M3_PERIOD_S - (seconds_past_hour % M3_PERIOD_S) + M3_SCAN_BUFFER_S
-    return max(10, min(wait, M3_PERIOD_S + M3_SCAN_BUFFER_S))
+    wait = M5_PERIOD_S - (seconds_past_hour % M5_PERIOD_S) + M5_SCAN_BUFFER_S
+    return max(10, min(wait, M5_PERIOD_S + M5_SCAN_BUFFER_S))
 
 
 def _get_session() -> str:
@@ -453,10 +458,35 @@ def _account_loss_limit_ok(user) -> tuple:
 
 # -- Fix 5: Per-pair daily protection (matches backtest DailyRiskProtector) ---
 
+DEFAULT_SESSION_LOSS_LIMITS = {
+    "Asian": 1,
+    "London": 2,
+    "New York": 3,
+}
+_SESSION_SETTING_KEYS = {
+    "Asian":    "asian_max_losses",
+    "London":   "london_max_losses",
+    "New York": "newyork_max_losses",
+}
+
+
+def _session_for_utc_dt(dt) -> str:
+    """Classify a naive UTC datetime into Asian / London / New York / Off-Session."""
+    if dt is None:
+        return "Off-Session"
+    from app.analysis.smc.mtf_strategy import ALLOWED_SESSIONS
+    hr = dt.hour
+    for name, (start_h, end_h) in ALLOWED_SESSIONS.items():
+        if start_h <= hr < end_h:
+            return name
+    return "Off-Session"
+
+
 def _pair_can_trade(db, user_id: int, symbol: str) -> tuple:
     """
-    Read max_trades_day, max_losses_day, and max_consec_losses from user settings DB.
+    Read max_trades_day, max_losses_day, max_consec_losses, and per-session loss limits from DB.
     - max_losses_day is enforced OVERALL across all pairs (closed losses + active OPEN risk).
+    - Per-session loss limits (Asian=1, London=2, New York=3 default) are enforced OVERALL per session.
     - max_trades_day and max_consec_losses are enforced per pair on CLOSED trades (WIN/LOSS).
     """
     # Read user-configured limits from DB settings
@@ -465,13 +495,22 @@ def _pair_can_trade(db, user_id: int, symbol: str) -> tuple:
     except (ValueError, TypeError):
         max_trades = PAIR_MAX_TRADES_DAY
     try:
-        max_losses = int(crud.get_setting(db, user_id, "max_losses_day") or PAIR_MAX_LOSSES_DAY)
+        raw_ml = crud.get_setting(db, user_id, "max_losses_day")
+        max_losses = int(raw_ml) if raw_ml is not None else PAIR_MAX_LOSSES_DAY
     except (ValueError, TypeError):
         max_losses = PAIR_MAX_LOSSES_DAY
     try:
         max_consec = int(crud.get_setting(db, user_id, "max_consec_losses") or PAIR_MAX_CONSEC_LOSS)
     except (ValueError, TypeError):
         max_consec = PAIR_MAX_CONSEC_LOSS
+
+    session_limits = {}
+    for s_name, s_key in _SESSION_SETTING_KEYS.items():
+        try:
+            raw_sl = crud.get_setting(db, user_id, s_key)
+            session_limits[s_name] = int(raw_sl) if raw_sl is not None else DEFAULT_SESSION_LOSS_LIMITS[s_name]
+        except (ValueError, TypeError):
+            session_limits[s_name] = DEFAULT_SESSION_LOSS_LIMITS[s_name]
 
     today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
 
@@ -481,15 +520,28 @@ def _pair_can_trade(db, user_id: int, symbol: str) -> tuple:
         models.Trade.result.in_(["WIN", "LOSS", "OPEN"]),
     ).order_by(models.Trade.open_time.asc()).all()
 
-    overall_losses = sum(1 for t in todays_trades_all if t.result == "LOSS")
-    if overall_losses >= max_losses:
-        return False, "Overall max losses/day (%d) reached" % max_losses
+    if max_losses > 0:
+        overall_losses = sum(1 for t in todays_trades_all if t.result == "LOSS")
+        if overall_losses >= max_losses:
+            return False, "Overall max losses/day (%d) reached" % max_losses
 
-    overall_open = sum(1 for t in todays_trades_all if t.result == "OPEN")
-    if (overall_losses + overall_open) >= max_losses:
-        return False, "Overall daily loss budget (%d/%d closed+open) reached" % (
-            overall_losses + overall_open, max_losses
+        overall_open = sum(1 for t in todays_trades_all if t.result == "OPEN")
+        if (overall_losses + overall_open) >= max_losses:
+            return False, "Overall daily loss budget (%d/%d closed+open) reached" % (
+                overall_losses + overall_open, max_losses
+            )
+
+    current_session = _get_session()
+    sess_cap = session_limits.get(current_session, 0)
+    if sess_cap > 0:
+        sess_losses = sum(
+            1 for t in todays_trades_all
+            if t.result == "LOSS" and _session_for_utc_dt(t.open_time) == current_session
         )
+        if sess_losses >= sess_cap:
+            return False, "%s session max losses (%d/%d) reached" % (
+                current_session, sess_losses, sess_cap
+            )
 
     closed_trades = [
         t for t in todays_trades_all
@@ -958,7 +1010,7 @@ async def pending_limit_monitor():
 
                     # TTL Rule: Expire pending limit orders older than 6 hours
                     if trade.open_time:
-                        elapsed_s = (_dt.utcnow() - _to_naive_utc_ts(trade.open_time).to_pydatetime()).total_seconds()
+                        elapsed_s = (datetime.utcnow() - _to_naive_utc_ts(trade.open_time).to_pydatetime()).total_seconds()
                         if elapsed_s > 6 * 3600:
                             cancel_reason = "order TTL expired (> 6.0 hours unfilled, elapsed=%.1fh)" % (elapsed_s / 3600.0)
 

@@ -2061,13 +2061,13 @@ def run_mtf_smc_backtest(
         # Two-stage management targets
         # Partial TP at 1:1.5 RR (banks 50% volume -> 0.75R)
         # Break-Even SL level = effective_entry + 0.5 pip buffer
-        # Signal is confirmed at M5 candle close (t_m5). Forward simulation must start
-        # from candles after t_m5 (the exact moment the order is placed in live trading),
-        # not the historical M3 lookback candle which occurred up to 90 min earlier.
-        signal_time = t_m5
-        subsequent = df3[df3['time'] > signal_time].head(400)
+        # Signal is confirmed at M5 candle close (t_m5 + 5 min). Forward simulation
+        # must start at/after M5 close (when live trading places the limit order),
+        # never on M3 bars inside the forming [t_m5, t_m5 + 5m) candle.
+        signal_time = pd.Timestamp(t_m5) + pd.Timedelta(minutes=5)
+        subsequent = df3[df3['time'] >= signal_time].head(400)
         if subsequent.empty:
-            subsequent = df5[df5['time'] > signal_time].head(150)
+            subsequent = df5[df5['time'] >= signal_time].head(150)
 
         outcome       = "OPEN"
         pips          = 0.0
@@ -2187,7 +2187,7 @@ def run_mtf_smc_backtest(
                 rejections["limit_order_unfilled"] += 1
             continue
 
-        last_open_time = signal_time
+        last_open_time = t_m5
         last_exit_time = exit_time
         last_entry_time = entry_ts
         active_trades.append({"exit_time": exit_time, "direction": trade_dir, "sl": float(sl_price)})

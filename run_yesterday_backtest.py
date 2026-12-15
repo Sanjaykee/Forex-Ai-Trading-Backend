@@ -73,10 +73,13 @@ def _load_user_risk_settings(target_email: str = "sanjaykee79@gmail.com") -> tup
             raw_rr     = crud.get_setting(db, target_uid, "rr_ratio")
 
             max_trades = int(raw_trades) if raw_trades else DEFAULT_MAX_TRADES_DAY
-            max_losses = int(raw_losses) if raw_losses else DEFAULT_MAX_LOSSES_DAY
+            max_losses = int(raw_losses) if raw_losses is not None else DEFAULT_MAX_LOSSES_DAY
             max_consec = int(raw_consec) if raw_consec else DEFAULT_MAX_CONSEC_LOSS
             risk_usd   = float(raw_risk) if raw_risk else 1.0
             rr_ratio   = float(raw_rr) if raw_rr else 3.0
+            for s_name, s_key, s_def in (("Asian", "asian_max_losses", 1), ("London", "london_max_losses", 2), ("New York", "newyork_max_losses", 3)):
+                raw_sl = crud.get_setting(db, target_uid, s_key)
+                _SESSION_LOSS_LIMITS[s_name] = int(raw_sl) if raw_sl is not None else s_def
             for m in crud.get_user_strategy_models(db, target_uid):
                 model_policies[m.model_code.upper()] = {
                     "model_code":   m.model_code.upper(),
@@ -97,6 +100,8 @@ def _load_user_risk_settings(target_email: str = "sanjaykee79@gmail.com") -> tup
 from app.mt5.source_router import get_candles_range_fetcher
 from app.signals.signal_logger import load_signals
 from datetime import timedelta
+
+_SESSION_LOSS_LIMITS = {"Asian": 1, "London": 2, "New York": 3}
 
 try:
     import MetaTrader5 as mt5
@@ -241,6 +246,8 @@ def run():
     print("=" * 65)
     print("  Risk Limits : Max %d trades/day (per pair) | Max %dR loss/day (overall) | Max %d consec losses (per pair)" % (
         max_trades_day, max_losses_day, max_consec_loss))
+    print("  Session Caps: Asian=%d | London=%d | New York=%d losses/session" % (
+        _SESSION_LOSS_LIMITS["Asian"], _SESSION_LOSS_LIMITS["London"], _SESSION_LOSS_LIMITS["New York"]))
     print("=" * 65)
 
     for symbol in PAIRS:
@@ -421,7 +428,8 @@ def run():
         except Exception:
             return pd.Timestamp.min
 
-    if max_losses_day > 0 and all_trades:
+    has_sess_cap = any(v > 0 for v in _SESSION_LOSS_LIMITS.values())
+    if (max_losses_day > 0 or has_sess_cap) and all_trades:
         indexed = []
         for t, fin in all_trades:
             entry_utc = _parse_ist_to_utc(t.get("timestamp_ist"))
@@ -435,23 +443,33 @@ def run():
         capped_out = 0
         for entry_utc, _sym, exit_utc, t, fin in indexed:
             d = entry_utc.date()
-            closed_losses_today = sum(
-                1 for a_d, a_exit, a_res in accepted
-                if a_d == d and a_exit <= entry_utc and a_res == "LOSS"
-            )
-            open_today = sum(
-                1 for a_d, a_exit, _a_res in accepted
-                if a_d == d and a_exit > entry_utc
-            )
-            if (closed_losses_today + open_today) >= max_losses_day:
-                capped_out += 1
-                continue
-            accepted.append((d, exit_utc, t.get("result")))
+            sess = t.get("session", "")
+            if max_losses_day > 0:
+                closed_losses_today = sum(
+                    1 for a_d, _a_s, a_exit, a_res in accepted
+                    if a_d == d and a_exit <= entry_utc and a_res == "LOSS"
+                )
+                open_today = sum(
+                    1 for a_d, _a_s, a_exit, _a_res in accepted
+                    if a_d == d and a_exit > entry_utc
+                )
+                if (closed_losses_today + open_today) >= max_losses_day:
+                    capped_out += 1
+                    continue
+            sess_cap = _SESSION_LOSS_LIMITS.get(sess, 0)
+            if sess_cap > 0:
+                closed_sess_losses = sum(
+                    1 for a_d, a_s, a_exit, a_res in accepted
+                    if a_d == d and a_s == sess and a_exit <= entry_utc and a_res == "LOSS"
+                )
+                if closed_sess_losses >= sess_cap:
+                    capped_out += 1
+                    continue
+            accepted.append((d, sess, exit_utc, t.get("result")))
             t["_accepted"] = True
 
         if capped_out > 0:
-            print("\n  [Global Risk Guard] Blocked %d trade(s) after overall Max %d Losses/Day reached." % (
-                capped_out, max_losses_day))
+            print("\n  [Global Risk Guard] Blocked %d trade(s) after daily/session loss limits reached." % capped_out)
         all_trades = [(t, fin) for (t, fin) in all_trades if t.pop("_accepted", False)]
 
     # Recompute pair_results and print per-pair breakdown after overall cap
