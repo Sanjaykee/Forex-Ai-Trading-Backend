@@ -85,8 +85,8 @@ async def check_open_trades():
 
                 # If this is a pending limit order waiting to fill:
                 if trade.result == "PENDING":
-                    # Order only fills when price touches or crosses entry (pullback to zone)
-                    filled = (ask <= entry) if direction == "BUY" else (bid >= entry)
+                    # Order fills when Bid reaches the signal entry zone (BUY LIMIT placed at entry + spread)
+                    filled = (bid <= entry) if direction == "BUY" else (bid >= entry)
                     if filled:
                         trade.result = "OPEN"
                         db.commit()

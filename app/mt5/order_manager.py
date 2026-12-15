@@ -26,7 +26,11 @@ def _place_order_mt5(symbol: str, direction: str, lot: float, sl: float, tp: flo
     pip_val = 0.01 if "JPY" in symbol.upper() else 0.0001
 
     if entry:
-        target_entry = round(float(entry), digits)
+        raw_entry = float(entry)
+        live_spread = max(0.0, float(tick.ask) - float(tick.bid))
+        # BUY LIMIT fills on Ask <= price -> shift BUY limit by +live_spread so it fills when Bid <= entry
+        # (matches SELL LIMIT filling at Bid >= entry and backtest Bid-based retest).
+        target_entry = round(raw_entry + live_spread if direction.upper() == "BUY" else raw_entry, digits)
         sl_val = round(float(sl), digits) if sl else None
         tp_val = round(float(tp), digits) if tp else None
 

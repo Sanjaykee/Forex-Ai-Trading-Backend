@@ -39,8 +39,8 @@ ALL22_FOREX_PAIRS = [
     "EURUSD", "GBPUSD", "USDCHF", "USDCAD", "EURJPY", "EURCHF", "EURCAD", "EURAUD",
     "USDJPY", "NZDUSD", "AUDCAD", "AUDCHF", "GBPJPY", "CADCHF", "EURNZD", "GBPAUD",
 ]
-U7_EXCLUDED_PAIRS = {"EURGBP"}
-U8_EXCLUDED_PAIRS = {"EURNZD", "EURCAD", "EURUSD"}
+U7_EXCLUDED_PAIRS = {"EURGBP", "USDCAD", "EURJPY"}
+U8_EXCLUDED_PAIRS = {"EURNZD", "EURCAD", "EURUSD", "EURCHF"}
 SNIPER_PAIRS = {"EURUSD", "GBPUSD", "USDCHF", "EURCHF", "EURCAD", "USDCAD"}
 # Pairs that only qualify for U6_SNIPER (weak in U1_STANDARD; skipped if setup is U1_STANDARD)
 SNIPER_ONLY_PAIRS = {"EURCAD", "EURUSD", "USDCHF"}
@@ -55,9 +55,13 @@ U6_EXCLUDED_LIQUIDITY_TYPES = {
     "Major M5 Swing Low (SSL)",
     "M15 Swing Low (SSL)",
     "Previous Day Low (PDL SSL)",
+    "Previous Day High (PDH BSL)",
     "Equal Lows (EQL SSL)",
     "Asian Session Low (SSL)",
 }
+U6_BLOCKED_HOURS_UTC = {5}
+U7_BLOCKED_HOURS_UTC = {9, 10, 14}
+U8_BLOCKED_HOURS_UTC = {4, 5}
 U1_EXCLUDED_LIQUIDITY_TYPES = {
     "Major M5 Swing Low (SSL)",
     "Previous Day Low (PDL SSL)",
@@ -1272,7 +1276,7 @@ def evaluate_u7_raid_rsi(
     c_row = df5.iloc[-1]
     t_m5 = pd.Timestamp(c_row["time"])
     hr = t_m5.hour
-    if hr < 1 or hr >= 17:
+    if hr < 1 or hr >= 17 or hr in U7_BLOCKED_HOURS_UTC:
         return empty
 
     is_sess, sess_name = validate_session(t_m5, allowed_sessions)
@@ -1383,7 +1387,7 @@ def evaluate_u8_fail_swing(
     c_row = df5.iloc[-1]
     t_m5 = pd.Timestamp(c_row["time"])
     hr = t_m5.hour
-    if hr < 1 or hr >= 17:
+    if hr < 1 or hr >= 17 or hr in U8_BLOCKED_HOURS_UTC:
         return empty
 
     is_sess, sess_name = validate_session(t_m5, allowed_sessions)
@@ -1865,6 +1869,8 @@ def _evaluate_u1_u6_smc_setup(
     }
     is_sniper, risk_mult, tier_name = classify_u6_sniper_tier(symbol, setup_out, df_d1, t_m5)
     if is_sniper:
+        if t_m5.hour in U6_BLOCKED_HOURS_UTC:
+            return {**empty, "reason": f"u6_blocked_hour ({t_m5.hour:02d} UTC)"}
         if setup_out["liquidity_type"] in U6_EXCLUDED_LIQUIDITY_TYPES:
             return {**empty, "reason": f"u6_excluded_liquidity ({setup_out['liquidity_type']})"}
         if setup_out["m15_location"] in U6_EXCLUDED_LOCATIONS:
@@ -2076,18 +2082,21 @@ def run_mtf_smc_backtest(
         is_filled     = False
         closest_price = None
 
-        # Two-tier entry tolerance: allows front-edge FVG fill up to 1.5 pips away (Upgrade 2)
-        fill_tolerance = 1.5 * pip_size
+        # Exact MT5 limit order fill rules (0.0 tolerance, 1:1 live parity):
+        # Live places BUY LIMIT at entry + spread (fills on Ask <= entry + spread => Bid <= entry)
+        # Live places SELL LIMIT at entry (fills on Bid >= entry)
+        buy_fill_bid = entry_price
+        sell_fill_bid = entry_price
 
         # Check if live price at signal confirmation (t_m5) is already inside or through
         # the retest zone (Smart Order Router: immediate market fill at candle close)
         c_m5 = df5_slice.iloc[-1]
         c_close = float(c_m5["close"])
         if trade_dir == "BUY":
-            if c_close <= entry_price and c_close > sl_price:
+            if c_close <= buy_fill_bid and c_close > sl_price:
                 is_filled = True
         else:
-            if c_close >= entry_price and c_close < sl_price:
+            if c_close >= sell_fill_bid and c_close < sl_price:
                 is_filled = True
 
         for _, sub_row in subsequent.iterrows():
@@ -2106,24 +2115,24 @@ def run_mtf_smc_backtest(
                 if trade_dir == "BUY":
                     if closest_price is None or sub_l < closest_price:
                         closest_price = sub_l
-                    # If price ran away straight to TP without pulling back to entry: MISSED
-                    if sub_h >= tp_price and sub_l > (entry_price + fill_tolerance):
+                    # If price ran away straight to TP without pulling back to Ask <= entry: MISSED
+                    if sub_h >= tp_price and sub_l > buy_fill_bid:
                         outcome = "MISSED"
                         break
-                    # BUY LIMIT fills when price pulls back to or below entry + two-tier tolerance
-                    if sub_l <= (entry_price + fill_tolerance):
+                    # BUY LIMIT fills when Ask <= entry (Bid <= entry - spread)
+                    if sub_l <= buy_fill_bid:
                         is_filled = True
                     else:
                         continue
                 else:  # SELL
                     if closest_price is None or sub_h > closest_price:
                         closest_price = sub_h
-                    # If price ran away straight to TP without pulling back to entry: MISSED
-                    if sub_l <= tp_price and sub_h < (entry_price - fill_tolerance):
+                    # If price ran away straight to TP without pulling back to Bid >= entry: MISSED
+                    if sub_l <= tp_price and sub_h < sell_fill_bid:
                         outcome = "MISSED"
                         break
-                    # SELL LIMIT fills when price pulls back to or above entry - two-tier tolerance
-                    if sub_h >= (entry_price - fill_tolerance):
+                    # SELL LIMIT fills when Bid >= entry
+                    if sub_h >= sell_fill_bid:
                         is_filled = True
                     else:
                         continue
