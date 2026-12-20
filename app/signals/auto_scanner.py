@@ -1123,314 +1123,338 @@ def _update_pair_last_exit(db, user_id: int, symbol: str) -> None:
 
 # -- Main scan loop -----------------------------------------------------------
 
+def _seconds_until_next_m1() -> float:
+    """Sleep until 2s after the next M1 candle close (:02 past each minute)."""
+    now = datetime.now(timezone.utc)
+    return max(2.0, 62.0 - (now.second + now.microsecond / 1_000_000.0))
+
+
+async def _run_scan_cycle(target_pairs: list, cycle_label: str) -> tuple[int, int, int]:
+    """Scan a list of pairs and process/execute any valid signals for active users."""
+    _cycle_raw      = 0
+    _cycle_filtered = 0
+    _cycle_executed = 0
+
+    db = SessionLocal()
+    try:
+        users = db.query(models.User).filter(
+            models.User.telegram_chat_id.isnot(None),
+            models.User.telegram_chat_id != "",
+        ).all()
+
+        if not users:
+            logger.debug("[%s] No users with Telegram - skipping.", cycle_label)
+            return 0, 0, 0
+
+        for symbol in target_pairs:
+            is_gold_sym = ("XAU" in symbol.upper())
+            try:
+                from app.signals.scanner import get_last_evaluated_m5_time
+                pair_signals = scan_pair_all_m5_candles(
+                    symbol,
+                    last_scanned_m5_time=None if is_gold_sym else _pair_last_scanned_m5.get(symbol),
+                )
+                if not is_gold_sym:
+                    eval_ts = get_last_evaluated_m5_time(symbol)
+                    if eval_ts is not None:
+                        _pair_last_scanned_m5[symbol] = _to_naive_utc_ts(eval_ts)
+            except Exception as e:
+                logger.error("[%s] scan_pair_all_m5_candles %s: %s", cycle_label, symbol, e)
+                continue
+
+            if not pair_signals:
+                continue
+
+            _cycle_raw += len(pair_signals)
+
+            for user in users:
+                if _api_health["paused"]:
+                    logger.warning(
+                        "[APIHealth] SCANNER_PAUSED — skipping user %d. "
+                        "Call reset_pause() to resume.", user.id
+                    )
+                    continue
+
+                # Refresh last_exit_time from DB at start of each pair/user
+                _update_pair_last_exit(db, user.id, symbol)
+
+                is_gold_sym = ("XAU" in symbol.upper())
+                risk_usd    = _resolve_risk_usd(db, user.id)
+                if is_gold_sym:
+                    raw_grisk = crud.get_setting(db, user.id, "gold_max_risk_usd")
+                    if raw_grisk is not None:
+                        try:
+                            risk_usd = float(raw_grisk)
+                        except (ValueError, TypeError):
+                            pass
+                    raw_grr = crud.get_setting(db, user.id, "gold_rr_ratio")
+                    rr_setting = float(raw_grr) if raw_grr is not None else 1.0
+                else:
+                    rr_setting  = float(crud.get_setting(db, user.id, "rr_ratio") or 3.0)
+                exec_mode  = crud.get_setting(db, user.id, "execution_mode") or "manual"
+
+                for r_raw in pair_signals:
+                    model_code = r_raw.get("strategy_tier", "U1_STANDARD")
+                    policy = crud.resolve_model_execution_policy(
+                        db, user.id, model_code,
+                        fallback_risk_usd=risk_usd,
+                        fallback_rr=rr_setting,
+                    )
+                    if not policy["is_enabled"]:
+                        logger.info(
+                            "[VariantC] %s skipped - model %s is disabled in user %d settings",
+                            symbol, model_code, user.id,
+                        )
+                        _cycle_filtered += 1
+                        continue
+                    if float(policy["risk_usd"]) <= 0:
+                        logger.info(
+                            "[VariantC] %s skipped - model %s risk_usd=%.2f <= 0",
+                            symbol, model_code, float(policy["risk_usd"]),
+                        )
+                        _cycle_filtered += 1
+                        continue
+
+                    r = dict(r_raw)
+                    r["model_display_name"] = policy["display_name"]
+
+                    direction = r["direction"]
+                    raw_score = r.get("score", 0)
+                    if is_gold_sym:
+                        rr_ratio = float(policy["rr_ratio"] or rr_setting or 1.0)
+                    else:
+                        rr_ratio = float(r.get("rr_val") or policy["rr_ratio"] or rr_setting)
+                    m3_ts     = r.get("m3_trigger_ts")
+                    entry_ref = float(r.get("entry_price") or r.get("entry") or 0)
+                    sl        = float(r.get("stop_loss")   or r.get("sl")    or 0)
+                    tp        = float(r.get("take_profit") or r.get("tp_1_3") or 0)
+                    if is_gold_sym and entry_ref > 0 and sl > 0:
+                        sl_dist = abs(entry_ref - sl)
+                        tp = round(entry_ref + sl_dist * rr_ratio if direction == "BUY" else entry_ref - sl_dist * rr_ratio, 2)
+                    m5_candle_time = r.get("m5_candle_time")
+
+                    # ── Sequencing gate: backtest `if t_m5 <= last_exit_time: continue` ──
+                    last_exit = _pair_last_exit_time.get(symbol)
+                    if last_exit is not None and m5_candle_time is not None:
+                        m5_ts = _to_naive_utc_ts(m5_candle_time)
+                        if m5_ts <= _to_naive_utc_ts(last_exit):
+                            logger.debug(
+                                "[VariantC] %s M5[%s] skipped — before last exit %s",
+                                symbol, m5_ts, last_exit,
+                            )
+                            _cycle_filtered += 1
+                            continue
+
+                    if raw_score < VC_MIN_RAW_SCORE:
+                        logger.info("[VariantC] %s rejected - score %d/14 < %d/14",
+                                    symbol, raw_score, VC_MIN_RAW_SCORE)
+                        _cycle_filtered += 1
+                        continue
+
+                    if not entry_ref or not sl or not tp:
+                        logger.warning("[VariantC] %s missing entry/SL/TP - skipping.", symbol)
+                        _cycle_filtered += 1
+                        continue
+
+                    # News filter — disabled by default for backtest parity
+                    if NEWS_FILTER_ENABLED and not is_news_safe(symbol):
+                        upcoming = get_upcoming_news(symbol, lookahead_minutes=35)
+                        logger.info("[VariantC] %s skipped - news imminent: %s",
+                                    symbol, upcoming[:1])
+                        _cycle_filtered += 1
+                        continue
+
+                    # Session restriction filter
+                    current_session = r.get("session") or _get_session()
+                    if not _session_allowed(symbol, current_session):
+                        logger.info("[VariantC] SESSION_BLOCKED: %s at %s",
+                                    symbol, current_session)
+                        _cycle_filtered += 1
+                        continue
+
+                    # Per-pair daily protection
+                    if exec_mode == "auto":
+                        pair_ok, pair_reason = _pair_can_trade(db, user.id, symbol)
+                        if not pair_ok:
+                            logger.info("[VariantC] %s skipped - %s", symbol, pair_reason)
+                            _cycle_filtered += 1
+                            continue
+
+                    # MT5 minimum SL
+                    sl = enforce_min_sl(symbol, direction, entry_ref, sl)
+
+                    # Direction validation
+                    dir_ok, dir_reason = _validate_sl_direction(symbol, direction, sl, tp, entry_ref)
+                    if not dir_ok:
+                        logger.warning("[VariantC] %s rejected - %s", symbol, dir_reason)
+                        _cycle_filtered += 1
+                        continue
+
+                    if _is_duplicate(db, user.id, symbol, direction, m3_ts, sl=sl):
+                        _cycle_filtered += 1
+                        continue
+
+                    try:
+                        sym_info    = _get_symbol_info(symbol, user)
+                        broker_spread = sym_info.get("spread_pips") if sym_info else None
+
+                        # Spread filter (50% of SL guard — real broker spread)
+                        if broker_spread is not None:
+                            sp_ok, sp_reason = _spread_ok(symbol, sl, entry_ref, broker_spread)
+                            if not sp_ok:
+                                logger.warning("[VariantC] %s skipped - spread too wide: %s",
+                                               symbol, sp_reason)
+                                _cycle_filtered += 1
+                                continue
+
+                        # Broker handles spread naturally on market orders — no manual shift.
+                        # Using raw entry matches backtest fill price exactly.
+                        effective_entry   = entry_ref
+                        fixed_spread_pips = SPREAD_PIPS.get(symbol.upper(), 1.5)
+                        trade_risk_usd    = round(float(policy["risk_usd"]), 2)
+                        risk_mult         = round(trade_risk_usd / max(risk_usd, 0.01), 2)
+
+                        if exec_mode == "auto":
+                            lot = _calculate_lot(trade_risk_usd, effective_entry, sl, symbol, user)
+
+                            # 1-pip JPY buffer only — minimal broker min-distance guard
+                            sl_with_slip = _apply_slippage_buffer(symbol, direction, sl)
+
+                            # Correlation bloc guard — disabled by default for backtest parity
+                            if CORRELATION_BLOC_GUARD:
+                                if symbol in USD_BLOC:
+                                    _bloc_name, _bloc_list = "USD_BLOC", USD_BLOC
+                                elif symbol in JPY_BLOC:
+                                    _bloc_name, _bloc_list = "JPY_BLOC", JPY_BLOC
+                                else:
+                                    _bloc_name, _bloc_list = None, []
+                                if _bloc_list and _bloc_has_open_trade(db, user.id, _bloc_list):
+                                    logger.info(
+                                        "[VariantC] BLOC_BLOCKED: %s — %s already has open trade",
+                                        symbol, _bloc_name,
+                                    )
+                                    _cycle_filtered += 1
+                                    continue
+
+                            # Account-level loss limits
+                            acct_ok, acct_reason = _account_loss_limit_ok(user)
+                            if not acct_ok:
+                                logger.warning("[VariantC] All trading halted — %s", acct_reason)
+                                _cycle_filtered += 1
+                                continue
+
+                            import time as _time
+                            _time.sleep(ORDER_SUBMIT_DELAY)
+
+                            try:
+                                from app.signals.signal_logger import save_signal as _save_sig
+                                _save_sig(symbol, direction, effective_entry,
+                                          sl_with_slip, tp, lot,
+                                          r.get("session", ""), raw_score)
+                                if PAPER_MODE:
+                                    logger.info(
+                                        "[PAPER] %s %s [%s %.1fx risk=$%.2f] score=%d/14 eff_entry=%.5f — PAPER_MODE",
+                                        symbol, direction, r.get("strategy_tier", "U1_STANDARD"),
+                                        risk_mult, trade_risk_usd, raw_score, effective_entry,
+                                    )
+                                    _log_paper_signal(
+                                        db, user.id, r, effective_entry, sl_with_slip, tp,
+                                        lot, trade_risk_usd, fixed_spread_pips,
+                                    )
+                                else:
+                                    logger.info(
+                                        "[VariantC] %s %s [%s %.1fx risk=$%.2f] MARKET order score=%d/14 "
+                                        "entry=%.5f eff=%.5f spread=%.1fpips",
+                                        symbol, direction, r.get("strategy_tier", "U1_STANDARD"),
+                                        risk_mult, trade_risk_usd, raw_score,
+                                        entry_ref, effective_entry, fixed_spread_pips,
+                                    )
+                                    _handle_auto_execute(
+                                        db, user, r, effective_entry, sl_with_slip, tp,
+                                        lot, trade_risk_usd, rr_ratio, fixed_spread_pips,
+                                    )
+                                _broadcast_group_signal(db, r, effective_entry, sl_with_slip, tp, rr_ratio)
+                                _record_api_success()
+                            except Exception as api_err:
+                                _record_api_failure("place_order/%s" % symbol, api_err)
+                                _cycle_filtered += 1
+                                continue
+
+                            _fired_this_session.add(_signal_identity(symbol, direction, m3_ts))
+                            _cycle_executed += 1
+
+                        else:
+                            try:
+                                lot = _calculate_lot(trade_risk_usd, entry_ref, sl, symbol, user)
+                                if lot is None:
+                                    logger.warning(
+                                        "[VariantC] %s MANUAL signal lot=0 — size manually.",
+                                        symbol,
+                                    )
+                                    lot = BACKTEST_SYM_INFO["volume_min"]
+                                from app.signals.signal_logger import save_signal as _save_sig
+                                _save_sig(symbol, direction, entry_ref,
+                                          sl, tp, lot,
+                                          r.get("session", ""), raw_score)
+                                _handle_manual(db, user, r, entry_ref, sl, tp,
+                                               lot, trade_risk_usd, rr_ratio, fixed_spread_pips)
+                                _record_api_success()
+                            except Exception as api_err:
+                                _record_api_failure("manual_signal/%s" % symbol, api_err)
+                                _cycle_filtered += 1
+                                continue
+
+                            _fired_this_session.add(_signal_identity(symbol, direction, m3_ts))
+                            _cycle_executed += 1
+
+                    except Exception as sig_err:
+                        logger.error("[VariantC] Error processing %s: %s",
+                                     symbol, sig_err, exc_info=True)
+
+    except Exception as e:
+        logger.error("[%s] Unexpected error: %s", cycle_label, e, exc_info=True)
+    finally:
+        db.close()
+
+    return _cycle_raw, _cycle_filtered, _cycle_executed
+
+
 async def auto_scan_loop():
-    logger.info("[AutoScanner] Variant C started (M3 timing, threshold raw>=%d / norm>=%.2f).",
+    logger.info("[AutoScanner] Variant C Forex started (M3 timing, threshold raw>=%d / norm>=%.2f).",
                 VC_MIN_RAW_SCORE, VC_NORMALIZED_THRESHOLD)
     await asyncio.sleep(30)
 
     while True:
         session = _get_session()
-        wait_s  = _get_wait_seconds()
-
         if session == "Off-Session":
             logger.info("[AutoScanner] Off-session (%s UTC) - skipping scan.",
                         datetime.now(timezone.utc).strftime("%H:%M"))
             await asyncio.sleep(_get_wait_seconds())
             continue
 
-        logger.info("[AutoScanner] Scanning - Variant C - session=%s", session)
-        db = SessionLocal()
-        try:
-            users = db.query(models.User).filter(
-                models.User.telegram_chat_id.isnot(None),
-                models.User.telegram_chat_id != "",
-            ).all()
+        from app.signals.scanner import PAIRS as _PAIRS
+        forex_pairs = [p for p in _PAIRS if "XAU" not in p.upper()]
+        logger.info("[AutoScanner] Scanning Forex (%d pairs) - session=%s", len(forex_pairs), session)
+        raw, flt, exe = await _run_scan_cycle(forex_pairs, "AutoScanner")
+        logger.info("[AutoScanner] Cycle summary: raw=%d | filtered=%d | executed=%d", raw, flt, exe)
 
-            if not users:
-                logger.debug("[AutoScanner] No users with Telegram - skipping.")
-                continue
+        next_wait = _get_wait_seconds()
+        logger.info("[AutoScanner] Scan complete. Next M3 scan in %.1f min.", next_wait / 60)
+        await asyncio.sleep(next_wait)
 
-            _cycle_raw      = 0
-            _cycle_filtered = 0
-            _cycle_executed = 0
 
-            # Fix 15: resolve effective risk once per cycle
-            cycle_risk_usd = _resolve_risk_usd(db)
+async def gold_scan_loop():
+    """Dedicated 1-minute scan loop for XAUUSD (G3_GOLD_1R M1 Micro-CHoCH immediate trigger)."""
+    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (active 01:00-18:59 UTC).")
+    await asyncio.sleep(20)
 
+    while True:
+        now_utc = datetime.now(timezone.utc)
+        if 1 <= now_utc.hour < 19:
             from app.signals.scanner import PAIRS as _PAIRS
-            for symbol in _PAIRS:
-                # Collect all signals from every M5 candle that closed since last scan
-                try:
-                    from app.signals.scanner import get_last_evaluated_m5_time
-                    pair_signals = scan_pair_all_m5_candles(
-                        symbol,
-                        last_scanned_m5_time=_pair_last_scanned_m5.get(symbol),
-                    )
-                    eval_ts = get_last_evaluated_m5_time(symbol)
-                    if eval_ts is not None:
-                        _pair_last_scanned_m5[symbol] = _to_naive_utc_ts(eval_ts)
-                except Exception as e:
-                    logger.error("[AutoScanner] scan_pair_all_m5_candles %s: %s", symbol, e)
-                    continue
-
-                if not pair_signals:
-                    continue
-
-                _cycle_raw += len(pair_signals)
-
-                for user in users:
-                    if _api_health["paused"]:
-                        logger.warning(
-                            "[APIHealth] SCANNER_PAUSED — skipping user %d. "
-                            "Call reset_pause() to resume.", user.id
-                        )
-                        continue
-
-                    # Refresh last_exit_time from DB at start of each pair/user
-                    _update_pair_last_exit(db, user.id, symbol)
-
-                    is_gold_sym = ("XAU" in symbol.upper())
-                    risk_usd    = _resolve_risk_usd(db, user.id)
-                    if is_gold_sym:
-                        raw_grisk = crud.get_setting(db, user.id, "gold_max_risk_usd")
-                        if raw_grisk is not None:
-                            try:
-                                risk_usd = float(raw_grisk)
-                            except (ValueError, TypeError):
-                                pass
-                        raw_grr = crud.get_setting(db, user.id, "gold_rr_ratio")
-                        rr_setting = float(raw_grr) if raw_grr is not None else 1.0
-                    else:
-                        rr_setting  = float(crud.get_setting(db, user.id, "rr_ratio") or 3.0)
-                    exec_mode  = crud.get_setting(db, user.id, "execution_mode") or "manual"
-
-                    for r_raw in pair_signals:
-                        model_code = r_raw.get("strategy_tier", "U1_STANDARD")
-                        policy = crud.resolve_model_execution_policy(
-                            db, user.id, model_code,
-                            fallback_risk_usd=risk_usd,
-                            fallback_rr=rr_setting,
-                        )
-                        if not policy["is_enabled"]:
-                            logger.info(
-                                "[VariantC] %s skipped - model %s is disabled in user %d settings",
-                                symbol, model_code, user.id,
-                            )
-                            _cycle_filtered += 1
-                            continue
-                        if float(policy["risk_usd"]) <= 0:
-                            logger.info(
-                                "[VariantC] %s skipped - model %s risk_usd=%.2f <= 0",
-                                symbol, model_code, float(policy["risk_usd"]),
-                            )
-                            _cycle_filtered += 1
-                            continue
-
-                        r = dict(r_raw)
-                        r["model_display_name"] = policy["display_name"]
-
-                        direction = r["direction"]
-                        raw_score = r.get("score", 0)
-                        if is_gold_sym:
-                            rr_ratio = float(policy["rr_ratio"] or rr_setting or 1.0)
-                        else:
-                            rr_ratio = float(r.get("rr_val") or policy["rr_ratio"] or rr_setting)
-                        m3_ts     = r.get("m3_trigger_ts")
-                        entry_ref = float(r.get("entry_price") or r.get("entry") or 0)
-                        sl        = float(r.get("stop_loss")   or r.get("sl")    or 0)
-                        tp        = float(r.get("take_profit") or r.get("tp_1_3") or 0)
-                        if is_gold_sym and entry_ref > 0 and sl > 0:
-                            sl_dist = abs(entry_ref - sl)
-                            tp = round(entry_ref + sl_dist * rr_ratio if direction == "BUY" else entry_ref - sl_dist * rr_ratio, 2)
-                        m5_candle_time = r.get("m5_candle_time")
-
-                        # ── Sequencing gate: backtest `if t_m5 <= last_exit_time: continue` ──
-                        last_exit = _pair_last_exit_time.get(symbol)
-                        if last_exit is not None and m5_candle_time is not None:
-                            m5_ts = _to_naive_utc_ts(m5_candle_time)
-                            if m5_ts <= _to_naive_utc_ts(last_exit):
-                                logger.debug(
-                                    "[VariantC] %s M5[%s] skipped — before last exit %s",
-                                    symbol, m5_ts, last_exit,
-                                )
-                                _cycle_filtered += 1
-                                continue
-
-                        if raw_score < VC_MIN_RAW_SCORE:
-                            logger.info("[VariantC] %s rejected - score %d/14 < %d/14",
-                                        symbol, raw_score, VC_MIN_RAW_SCORE)
-                            _cycle_filtered += 1
-                            continue
-
-                        if not entry_ref or not sl or not tp:
-                            logger.warning("[VariantC] %s missing entry/SL/TP - skipping.", symbol)
-                            _cycle_filtered += 1
-                            continue
-
-                        # News filter — disabled by default for backtest parity
-                        if NEWS_FILTER_ENABLED and not is_news_safe(symbol):
-                            upcoming = get_upcoming_news(symbol, lookahead_minutes=35)
-                            logger.info("[VariantC] %s skipped - news imminent: %s",
-                                        symbol, upcoming[:1])
-                            _cycle_filtered += 1
-                            continue
-
-                        # Session restriction filter
-                        current_session = r.get("session") or _get_session()
-                        if not _session_allowed(symbol, current_session):
-                            logger.info("[VariantC] SESSION_BLOCKED: %s at %s",
-                                        symbol, current_session)
-                            _cycle_filtered += 1
-                            continue
-
-                        # Per-pair daily protection
-                        if exec_mode == "auto":
-                            pair_ok, pair_reason = _pair_can_trade(db, user.id, symbol)
-                            if not pair_ok:
-                                logger.info("[VariantC] %s skipped - %s", symbol, pair_reason)
-                                _cycle_filtered += 1
-                                continue
-
-                        # MT5 minimum SL
-                        sl = enforce_min_sl(symbol, direction, entry_ref, sl)
-
-                        # Direction validation
-                        dir_ok, dir_reason = _validate_sl_direction(symbol, direction, sl, tp, entry_ref)
-                        if not dir_ok:
-                            logger.warning("[VariantC] %s rejected - %s", symbol, dir_reason)
-                            _cycle_filtered += 1
-                            continue
-
-                        if _is_duplicate(db, user.id, symbol, direction, m3_ts, sl=sl):
-                            _cycle_filtered += 1
-                            continue
-
-                        try:
-                            sym_info    = _get_symbol_info(symbol, user)
-                            broker_spread = sym_info.get("spread_pips") if sym_info else None
-
-                            # Spread filter (50% of SL guard — real broker spread)
-                            if broker_spread is not None:
-                                sp_ok, sp_reason = _spread_ok(symbol, sl, entry_ref, broker_spread)
-                                if not sp_ok:
-                                    logger.warning("[VariantC] %s skipped - spread too wide: %s",
-                                                   symbol, sp_reason)
-                                    _cycle_filtered += 1
-                                    continue
-
-                            # Broker handles spread naturally on market orders — no manual shift.
-                            # Using raw entry matches backtest fill price exactly.
-                            effective_entry   = entry_ref
-                            fixed_spread_pips = SPREAD_PIPS.get(symbol.upper(), 1.5)
-                            trade_risk_usd    = round(float(policy["risk_usd"]), 2)
-                            risk_mult         = round(trade_risk_usd / max(risk_usd, 0.01), 2)
-
-                            if exec_mode == "auto":
-                                lot = _calculate_lot(trade_risk_usd, effective_entry, sl, symbol, user)
-
-                                # 1-pip JPY buffer only — minimal broker min-distance guard
-                                sl_with_slip = _apply_slippage_buffer(symbol, direction, sl)
-
-                                # Correlation bloc guard — disabled by default for backtest parity
-                                if CORRELATION_BLOC_GUARD:
-                                    if symbol in USD_BLOC:
-                                        _bloc_name, _bloc_list = "USD_BLOC", USD_BLOC
-                                    elif symbol in JPY_BLOC:
-                                        _bloc_name, _bloc_list = "JPY_BLOC", JPY_BLOC
-                                    else:
-                                        _bloc_name, _bloc_list = None, []
-                                    if _bloc_list and _bloc_has_open_trade(db, user.id, _bloc_list):
-                                        logger.info(
-                                            "[VariantC] BLOC_BLOCKED: %s — %s already has open trade",
-                                            symbol, _bloc_name,
-                                        )
-                                        _cycle_filtered += 1
-                                        continue
-
-                                # Account-level loss limits
-                                acct_ok, acct_reason = _account_loss_limit_ok(user)
-                                if not acct_ok:
-                                    logger.warning("[VariantC] All trading halted — %s", acct_reason)
-                                    _cycle_filtered += 1
-                                    continue
-
-                                import time as _time
-                                _time.sleep(ORDER_SUBMIT_DELAY)
-
-                                try:
-                                    from app.signals.signal_logger import save_signal as _save_sig
-                                    _save_sig(symbol, direction, effective_entry,
-                                              sl_with_slip, tp, lot,
-                                              r.get("session", ""), raw_score)
-                                    if PAPER_MODE:
-                                        logger.info(
-                                            "[PAPER] %s %s [%s %.1fx risk=$%.2f] score=%d/14 eff_entry=%.5f — PAPER_MODE",
-                                            symbol, direction, r.get("strategy_tier", "U1_STANDARD"),
-                                            risk_mult, trade_risk_usd, raw_score, effective_entry,
-                                        )
-                                        _log_paper_signal(
-                                            db, user.id, r, effective_entry, sl_with_slip, tp,
-                                            lot, trade_risk_usd, fixed_spread_pips,
-                                        )
-                                    else:
-                                        logger.info(
-                                            "[VariantC] %s %s [%s %.1fx risk=$%.2f] MARKET order score=%d/14 "
-                                            "entry=%.5f eff=%.5f spread=%.1fpips",
-                                            symbol, direction, r.get("strategy_tier", "U1_STANDARD"),
-                                            risk_mult, trade_risk_usd, raw_score,
-                                            entry_ref, effective_entry, fixed_spread_pips,
-                                        )
-                                        _handle_auto_execute(
-                                            db, user, r, effective_entry, sl_with_slip, tp,
-                                            lot, trade_risk_usd, rr_ratio, fixed_spread_pips,
-                                        )
-                                    _broadcast_group_signal(db, r, effective_entry, sl_with_slip, tp, rr_ratio)
-                                    _record_api_success()
-                                except Exception as api_err:
-                                    _record_api_failure("place_order/%s" % symbol, api_err)
-                                    _cycle_filtered += 1
-                                    continue
-
-                                _fired_this_session.add(_signal_identity(symbol, direction, m3_ts))
-                                _cycle_executed += 1
-
-                            else:
-                                try:
-                                    lot = _calculate_lot(trade_risk_usd, entry_ref, sl, symbol, user)
-                                    if lot is None:
-                                        logger.warning(
-                                            "[VariantC] %s MANUAL signal lot=0 — size manually.",
-                                            symbol,
-                                        )
-                                        lot = BACKTEST_SYM_INFO["volume_min"]
-                                    from app.signals.signal_logger import save_signal as _save_sig
-                                    _save_sig(symbol, direction, entry_ref,
-                                              sl, tp, lot,
-                                              r.get("session", ""), raw_score)
-                                    _handle_manual(db, user, r, entry_ref, sl, tp,
-                                                   lot, trade_risk_usd, rr_ratio, fixed_spread_pips)
-                                    _record_api_success()
-                                except Exception as api_err:
-                                    _record_api_failure("manual_signal/%s" % symbol, api_err)
-                                    _cycle_filtered += 1
-                                    continue
-
-                                _fired_this_session.add(_signal_identity(symbol, direction, m3_ts))
-                                _cycle_executed += 1
-
-                        except Exception as sig_err:
-                            logger.error("[VariantC] Error processing %s: %s",
-                                         symbol, sig_err, exc_info=True)
-
-            logger.info(
-                "[AutoScanner] Cycle summary: raw=%d | filtered=%d | executed=%d",
-                _cycle_raw, _cycle_filtered, _cycle_executed,
-            )
-
-        except Exception as e:
-            logger.error("[AutoScanner] Unexpected error: %s", e, exc_info=True)
-        finally:
-            db.close()
-            next_wait = _get_wait_seconds()
-            logger.info("[AutoScanner] Scan complete. Next M3 scan in %.1f min.", next_wait / 60)
-            await asyncio.sleep(next_wait)
+            gold_pairs = [p for p in _PAIRS if "XAU" in p.upper()]
+            if gold_pairs:
+                raw, flt, exe = await _run_scan_cycle(gold_pairs, "GoldScanner")
+                if raw > 0 or exe > 0:
+                    logger.info("[GoldScanner] 1m summary: raw=%d | filtered=%d | executed=%d", raw, flt, exe)
+        await asyncio.sleep(_seconds_until_next_m1())

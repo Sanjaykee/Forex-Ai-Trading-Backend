@@ -59,11 +59,12 @@ app.include_router(telegram_router)
 async def startup_event():
     import asyncio
     from app.signals.trade_monitor import monitor_open_trades_loop
-    from app.signals.auto_scanner import auto_scan_loop, pending_limit_monitor
+    from app.signals.auto_scanner import auto_scan_loop, gold_scan_loop, pending_limit_monitor
     asyncio.create_task(monitor_open_trades_loop())
     asyncio.create_task(auto_scan_loop())
+    asyncio.create_task(gold_scan_loop())
     asyncio.create_task(pending_limit_monitor())
-    logger.info("[Startup] Trade monitor, Auto-Scanner & Pending limit monitor started.")
+    logger.info("[Startup] Trade monitor, Forex Auto-Scanner, Gold 1m Scanner & Pending limit monitor started.")
 
 @app.get("/")
 def root():

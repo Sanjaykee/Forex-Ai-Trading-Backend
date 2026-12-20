@@ -35,9 +35,9 @@ _candle_cache: dict = {}
 # backtest sees on each M5 candle iteration. Old values (M5=10min, M15=30min)
 # meant the scanner could analyse 30-min-old swing highs/lows.
 CACHE_TTL_SECONDS: dict = {
-    "M1":  60,         # 1 min  — always fetch latest closed M1 candle (Gold)
+    "M1":  45,         # 45s    — always fetch latest closed M1 candle on 1-min Gold loop
     "M3":  60,         # 1 min  — always fetch latest closed M3 candle
-    "M5":  60,         # 1 min  — always fetch latest closed M5 candle
+    "M5":  45,         # 45s    — always fetch latest closed M5 candle on 1-min Gold loop
     "M15": 3  * 60,    # 3 min  — keep M15 RSI/BB fresh on every scan
     "H1":  5  * 60,    # 5 min  — never miss a newly closed H1 bar
     "H4":  15 * 60,    # 15 min — keep H4 EMA alignment current
@@ -893,7 +893,12 @@ def scan_pair_all_m5_candles(
 
         # Guard 5: RR
         effective_rr = (tp_dist / sl_dist) if sl_dist > 0 else 0.0
-        min_req_rr = 2.45 if setup.get("is_sniper") else MIN_RR_AFTER_FILL
+        if setup.get("strategy_tier") == "G3_GOLD_1R":
+            min_req_rr = 0.95
+        elif setup.get("is_sniper"):
+            min_req_rr = 2.45
+        else:
+            min_req_rr = MIN_RR_AFTER_FILL
         if effective_rr < min_req_rr:
             continue
 
