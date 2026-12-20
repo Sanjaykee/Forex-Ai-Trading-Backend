@@ -485,50 +485,62 @@ def _session_for_utc_dt(dt) -> str:
 def _pair_can_trade(db, user_id: int, symbol: str) -> tuple:
     """
     Read max_trades_day, max_losses_day, max_consec_losses, and per-session loss limits from DB.
-    - max_losses_day is enforced OVERALL across all pairs (closed losses + active OPEN risk).
-    - Per-session loss limits (Asian=1, London=2, New York=3 default) are enforced OVERALL per session.
-    - max_trades_day and max_consec_losses are enforced per pair on CLOSED trades (WIN/LOSS).
+    Gold (XAU*) and Forex pairs are tracked completely independently:
+      - Gold uses gold_* settings and only counts Gold trades.
+      - Forex uses standard settings and only counts Forex trades.
     """
-    # Read user-configured limits from DB settings
+    is_gold = ("XAU" in (symbol or "").upper())
+    prefix = "gold_" if is_gold else ""
+    default_max_losses = 3 if is_gold else PAIR_MAX_LOSSES_DAY
+    default_sess_limits = {"Asian": 2, "London": 2, "New York": 2} if is_gold else DEFAULT_SESSION_LOSS_LIMITS
+
     try:
-        max_trades = int(crud.get_setting(db, user_id, "max_trades_day") or PAIR_MAX_TRADES_DAY)
+        raw_mt = crud.get_setting(db, user_id, prefix + "max_trades_day")
+        max_trades = int(raw_mt) if raw_mt is not None else PAIR_MAX_TRADES_DAY
     except (ValueError, TypeError):
         max_trades = PAIR_MAX_TRADES_DAY
     try:
-        raw_ml = crud.get_setting(db, user_id, "max_losses_day")
-        max_losses = int(raw_ml) if raw_ml is not None else PAIR_MAX_LOSSES_DAY
+        raw_ml = crud.get_setting(db, user_id, prefix + "max_losses_day")
+        max_losses = int(raw_ml) if raw_ml is not None else default_max_losses
     except (ValueError, TypeError):
-        max_losses = PAIR_MAX_LOSSES_DAY
+        max_losses = default_max_losses
     try:
-        max_consec = int(crud.get_setting(db, user_id, "max_consec_losses") or PAIR_MAX_CONSEC_LOSS)
+        raw_mc = crud.get_setting(db, user_id, prefix + "max_consec_losses")
+        max_consec = int(raw_mc) if raw_mc is not None else PAIR_MAX_CONSEC_LOSS
     except (ValueError, TypeError):
         max_consec = PAIR_MAX_CONSEC_LOSS
 
     session_limits = {}
     for s_name, s_key in _SESSION_SETTING_KEYS.items():
         try:
-            raw_sl = crud.get_setting(db, user_id, s_key)
-            session_limits[s_name] = int(raw_sl) if raw_sl is not None else DEFAULT_SESSION_LOSS_LIMITS[s_name]
+            raw_sl = crud.get_setting(db, user_id, prefix + s_key)
+            session_limits[s_name] = int(raw_sl) if raw_sl is not None else default_sess_limits[s_name]
         except (ValueError, TypeError):
-            session_limits[s_name] = DEFAULT_SESSION_LOSS_LIMITS[s_name]
+            session_limits[s_name] = default_sess_limits[s_name]
 
     today_start = datetime.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
 
-    todays_trades_all = db.query(models.Trade).filter(
+    todays_trades_raw = db.query(models.Trade).filter(
         models.Trade.user_id   == user_id,
         models.Trade.open_time >= today_start,
         models.Trade.result.in_(["WIN", "LOSS", "OPEN"]),
     ).order_by(models.Trade.open_time.asc()).all()
 
+    todays_trades_all = [
+        t for t in todays_trades_raw
+        if ("XAU" in (t.symbol or "").upper()) == is_gold
+    ]
+    scope_label = "Gold" if is_gold else "Forex"
+
     if max_losses > 0:
         overall_losses = sum(1 for t in todays_trades_all if t.result == "LOSS")
         if overall_losses >= max_losses:
-            return False, "Overall max losses/day (%d) reached" % max_losses
+            return False, "%s max losses/day (%d) reached" % (scope_label, max_losses)
 
         overall_open = sum(1 for t in todays_trades_all if t.result == "OPEN")
         if (overall_losses + overall_open) >= max_losses:
-            return False, "Overall daily loss budget (%d/%d closed+open) reached" % (
-                overall_losses + overall_open, max_losses
+            return False, "%s daily loss budget (%d/%d closed+open) reached" % (
+                scope_label, overall_losses + overall_open, max_losses
             )
 
     current_session = _get_session()
@@ -539,8 +551,8 @@ def _pair_can_trade(db, user_id: int, symbol: str) -> tuple:
             if t.result == "LOSS" and _session_for_utc_dt(t.open_time) == current_session
         )
         if sess_losses >= sess_cap:
-            return False, "%s session max losses (%d/%d) reached" % (
-                current_session, sess_losses, sess_cap
+            return False, "%s %s session max losses (%d/%d) reached" % (
+                scope_label, current_session, sess_losses, sess_cap
             )
 
     closed_trades = [
@@ -664,9 +676,8 @@ def _validate_sl_direction(symbol: str, direction: str,
 
 _DEFAULT_MODEL_NAMES = {
     "U6_SNIPER": "U6 Sniper",
-    "U1_STANDARD": "U1 Standard",
     "U7_RAID_RSI": "U7 Raid RSI",
-    "U8_FAIL_SWING": "U8 Fail Swing",
+    "G3_GOLD_1R": "G3 Gold 1R",
 }
 
 
@@ -836,11 +847,14 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
     db.commit()
     db.refresh(trade)
 
-    logger.info("[VariantC] %s %s [%s risk=$%.2f] LIMIT order submitting lot=%.4f entry=%s SL=%s TP=%s",
-                symbol, direction, model_code, risk_usd, lot, entry_ref, sl, tp)
+    is_immediate_mkt = (model_code == "G3_GOLD_1R" or r.get("entry_type") == "immediate_market")
+    order_entry = 0.0 if is_immediate_mkt else entry_ref
+    logger.info("[VariantC] %s %s [%s risk=$%.2f] %s order submitting lot=%.4f entry=%s SL=%s TP=%s",
+                symbol, direction, model_code, risk_usd,
+                "MARKET" if is_immediate_mkt else "LIMIT", lot, entry_ref, sl, tp)
 
     result = _place_order_with_retry(
-        symbol, direction, lot, entry_ref, sl, tp,
+        symbol, direction, lot, order_entry, sl, tp,
         user.metaapi_token, user.metaapi_account_id,
         client_order_id="VC-%d" % trade.id,
     )
@@ -1175,8 +1189,19 @@ async def auto_scan_loop():
                     # Refresh last_exit_time from DB at start of each pair/user
                     _update_pair_last_exit(db, user.id, symbol)
 
-                    risk_usd   = _resolve_risk_usd(db, user.id)
-                    rr_setting = float(crud.get_setting(db, user.id, "rr_ratio") or 3.0)
+                    is_gold_sym = ("XAU" in symbol.upper())
+                    risk_usd    = _resolve_risk_usd(db, user.id)
+                    if is_gold_sym:
+                        raw_grisk = crud.get_setting(db, user.id, "gold_max_risk_usd")
+                        if raw_grisk is not None:
+                            try:
+                                risk_usd = float(raw_grisk)
+                            except (ValueError, TypeError):
+                                pass
+                        raw_grr = crud.get_setting(db, user.id, "gold_rr_ratio")
+                        rr_setting = float(raw_grr) if raw_grr is not None else 1.0
+                    else:
+                        rr_setting  = float(crud.get_setting(db, user.id, "rr_ratio") or 3.0)
                     exec_mode  = crud.get_setting(db, user.id, "execution_mode") or "manual"
 
                     for r_raw in pair_signals:
@@ -1206,11 +1231,17 @@ async def auto_scan_loop():
 
                         direction = r["direction"]
                         raw_score = r.get("score", 0)
-                        rr_ratio  = float(r.get("rr_val") or policy["rr_ratio"] or rr_setting)
+                        if is_gold_sym:
+                            rr_ratio = float(policy["rr_ratio"] or rr_setting or 1.0)
+                        else:
+                            rr_ratio = float(r.get("rr_val") or policy["rr_ratio"] or rr_setting)
                         m3_ts     = r.get("m3_trigger_ts")
                         entry_ref = float(r.get("entry_price") or r.get("entry") or 0)
                         sl        = float(r.get("stop_loss")   or r.get("sl")    or 0)
                         tp        = float(r.get("take_profit") or r.get("tp_1_3") or 0)
+                        if is_gold_sym and entry_ref > 0 and sl > 0:
+                            sl_dist = abs(entry_ref - sl)
+                            tp = round(entry_ref + sl_dist * rr_ratio if direction == "BUY" else entry_ref - sl_dist * rr_ratio, 2)
                         m5_candle_time = r.get("m5_candle_time")
 
                         # ── Sequencing gate: backtest `if t_m5 <= last_exit_time: continue` ──

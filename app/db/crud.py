@@ -248,47 +248,45 @@ DEFAULT_STRATEGY_MODELS = [
     {
         "model_code": "U6_SNIPER",
         "display_name": "U6 Sniper",
-        "description": "High-WR A++ Tier (Top 8 Sniper pairs, Pure SMC, No Judas open, D1 ADX >= 20)",
+        "description": "High-WR A++ Tier (Pure SMC, No Judas open, D1 ADX >= 20)",
         "is_enabled": True,
         "risk_usd": 1.0,
         "sort_order": 1,
     },
     {
-        "model_code": "U1_STANDARD",
-        "display_name": "U1 Standard",
-        "description": "Base H4-aligned setups (clean pairs, D1 ADX >= 18, 1:2.0 RR, Asian + London)",
+        "model_code": "U7_RAID_RSI",
+        "display_name": "U7 Raid RSI",
+        "description": "Session/4h Liquidity Raid + M15 RSI Exhaustion + M5 CHoCH -> 65% OB Limit (1:2.0 RR)",
         "is_enabled": True,
         "risk_usd": 1.0,
         "rr_ratio": 2.0,
         "sort_order": 2,
     },
     {
-        "model_code": "U7_RAID_RSI",
-        "display_name": "U7 Raid RSI",
-        "description": "Session/4h Liquidity Raid + M15 RSI Exhaustion + M5 CHoCH -> 65% OB Limit (22 pairs, 1:2.0 RR)",
+        "model_code": "G3_GOLD_1R",
+        "display_name": "G3 Gold 1R",
+        "description": "XAUUSD Only: M15 EMA20/50 Trend -> M5 EMA20 Pullback -> M1 Micro-CHoCH Immediate Market (1:1.0 RR)",
         "is_enabled": True,
-        "risk_usd": 1.0,
-        "rr_ratio": 2.0,
+        "risk_usd": 3.0,
+        "rr_ratio": 1.0,
         "sort_order": 3,
-    },
-    {
-        "model_code": "U8_FAIL_SWING",
-        "display_name": "U8 Fail Swing",
-        "description": "M15 BB(2.0)+RSI Extreme + Failure Swing + D1 ADX>=18 -> 55% OB Limit (1:2.0 RR)",
-        "is_enabled": True,
-        "risk_usd": 1.0,
-        "rr_ratio": 2.0,
-        "sort_order": 4,
     },
 ]
 
+_REMOVED_STRATEGY_MODELS = {"U1_STANDARD", "U8_FAIL_SWING"}
+
 
 def ensure_user_strategy_models(db: Session, user_id: int):
-    """Ensure every registered default strategy model exists as a row for the user."""
+    """Ensure registered default strategy models exist and retired models are removed."""
     existing_rows = db.query(models.UserStrategyModel).filter(
         models.UserStrategyModel.user_id == user_id
     ).all()
-    existing_codes = {row.model_code for row in existing_rows}
+    changed = False
+    for row in existing_rows:
+        if row.model_code in _REMOVED_STRATEGY_MODELS:
+            db.delete(row)
+            changed = True
+    existing_codes = {row.model_code for row in existing_rows if row.model_code not in _REMOVED_STRATEGY_MODELS}
 
     base_risk_raw = get_setting(db, user_id, "max_risk_usd")
     try:
@@ -296,7 +294,6 @@ def ensure_user_strategy_models(db: Session, user_id: int):
     except (ValueError, TypeError):
         base_risk = 1.0
 
-    added = False
     for meta in DEFAULT_STRATEGY_MODELS:
         if meta["model_code"] not in existing_codes:
             db.add(models.UserStrategyModel(
@@ -309,8 +306,8 @@ def ensure_user_strategy_models(db: Session, user_id: int):
                 rr_ratio=meta.get("rr_ratio"),
                 sort_order=meta["sort_order"],
             ))
-            added = True
-    if added:
+            changed = True
+    if changed:
         db.commit()
 
 

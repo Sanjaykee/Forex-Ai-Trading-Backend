@@ -22,8 +22,13 @@ def _place_order_mt5(symbol: str, direction: str, lot: float, sl: float, tp: flo
     if tick is None:
         return {"success": False, "error": f"No tick for {symbol} — add it to Market Watch"}
 
-    digits = 3 if "JPY" in symbol.upper() else 5
-    pip_val = 0.01 if "JPY" in symbol.upper() else 0.0001
+    s_up = symbol.upper()
+    sym_info = mt5.symbol_info(symbol)
+    if sym_info is not None and getattr(sym_info, "digits", None) is not None:
+        digits = int(sym_info.digits)
+    else:
+        digits = 2 if ("XAU" in s_up or "GOLD" in s_up) else (3 if "JPY" in s_up else 5)
+    pip_val = 0.01 if ("JPY" in s_up or "XAU" in s_up or "GOLD" in s_up) else 0.0001
 
     if entry:
         raw_entry = float(entry)
@@ -245,3 +250,66 @@ def close_order(ticket, symbol: str, lot: float, direction: str) -> dict:
             return metaapi_client.close_order(str(ticket))
 
     return {"success": False, "error": "No terminal available"}
+
+
+def get_mt5_ticket_status(ticket: str):
+    """
+    Query the local MT5 terminal for the authoritative state of an order/position ticket.
+    Returns None if MT5 is unavailable or ticket is invalid, otherwise a dict:
+      - {"state": "OPEN"}
+      - {"state": "PENDING"}
+      - {"state": "CLOSED", "result": "WIN"|"LOSS", "profit_usd": float, "close_price": float, "close_time": datetime}
+      - {"state": "CANCELLED"}
+    """
+    from datetime import datetime
+    from app.mt5.source_router import _resolve_user_data_source, _mt5_available
+
+    ds = _resolve_user_data_source("auto")
+    if ds not in ("mt5", "auto") or not _mt5_available():
+        return None
+    if not HAS_MT5 or mt5 is None or not mt5.initialize():
+        return None
+
+    try:
+        t_int = int(str(ticket).strip())
+    except (ValueError, TypeError):
+        return None
+
+    try:
+        if mt5.positions_get(ticket=t_int):
+            return {"state": "OPEN"}
+        if mt5.orders_get(ticket=t_int):
+            return {"state": "PENDING"}
+
+        deals = mt5.history_deals_get(position=t_int)
+        if deals:
+            out_entries = {mt5.DEAL_ENTRY_OUT, mt5.DEAL_ENTRY_INOUT, getattr(mt5, "DEAL_ENTRY_OUT_BY", 3)}
+            out_deals = [d for d in deals if getattr(d, "entry", None) in out_entries]
+            if out_deals:
+                net_profit = round(
+                    sum(float(d.profit) + float(d.swap) + float(d.commission) for d in deals),
+                    2,
+                )
+                last_out = out_deals[-1]
+                return {
+                    "state": "CLOSED",
+                    "result": "WIN" if net_profit >= 0 else "LOSS",
+                    "profit_usd": net_profit,
+                    "close_price": float(last_out.price),
+                    "close_time": datetime.utcfromtimestamp(int(last_out.time)),
+                }
+
+        hist_orders = mt5.history_orders_get(ticket=t_int)
+        if hist_orders:
+            h_ord = hist_orders[-1]
+            cancel_states = {
+                mt5.ORDER_STATE_CANCELED,
+                mt5.ORDER_STATE_EXPIRED,
+                mt5.ORDER_STATE_REJECTED,
+            }
+            if getattr(h_ord, "state", None) in cancel_states:
+                return {"state": "CANCELLED"}
+    except Exception:
+        return None
+
+    return None

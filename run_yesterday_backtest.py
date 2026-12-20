@@ -15,16 +15,21 @@ from app.risk.position_sizer import (
     calculate_lot_size, actual_risk_usd, _get_instrument_params
 )
 PAIRS = [
-    "EURUSD", "GBPUSD", "USDCHF", "USDCAD",
-    "EURJPY", "EURCHF", "EURCAD", "EURAUD",
-    "USDJPY", "NZDUSD", "AUDCAD", "AUDCHF",
-    "GBPJPY", "CADCHF", "EURNZD", "GBPAUD",
+    "EURCHF", "CADCHF", "EURAUD", "GBPUSD", "EURCAD",
+    "USDCHF", "GBPAUD", "EURNZD", "AUDCHF", "USDJPY",
+    "XAUUSD",
 ]
 
 TODAY      = str(date.today())
-START_DATE = sys.argv[1] if len(sys.argv) > 1 else TODAY
+_cli_args  = [a for a in sys.argv[1:] if not a.startswith("--")]
+_cli_flags = {a.lower() for a in sys.argv[1:] if a.startswith("--")}
+START_DATE = _cli_args[0] if len(_cli_args) > 0 else TODAY
 # If only one date arg given, END_DATE = same day (single-day backtest)
-END_DATE   = sys.argv[2] if len(sys.argv) > 2 else START_DATE
+END_DATE   = _cli_args[1] if len(_cli_args) > 1 else START_DATE
+if "--no-gold" in _cli_flags:
+    PAIRS = [p for p in PAIRS if "XAU" not in p.upper()]
+elif "--gold-only" in _cli_flags:
+    PAIRS = [p for p in PAIRS if "XAU" in p.upper()]
 MIN_SCORE  = 11
 MIN_RR     = 3.0
 RISK_USD   = 1.0
@@ -80,12 +85,29 @@ def _load_user_risk_settings(target_email: str = "sanjaykee79@gmail.com") -> tup
             for s_name, s_key, s_def in (("Asian", "asian_max_losses", 1), ("London", "london_max_losses", 2), ("New York", "newyork_max_losses", 3)):
                 raw_sl = crud.get_setting(db, target_uid, s_key)
                 _SESSION_LOSS_LIMITS[s_name] = int(raw_sl) if raw_sl is not None else s_def
+
+            # Independent Gold (XAUUSD) settings
+            def _gi(k, d):
+                v = crud.get_setting(db, target_uid, k)
+                return int(v) if v is not None else d
+            def _gf(k, d):
+                v = crud.get_setting(db, target_uid, k)
+                return float(v) if v is not None else d
+            _GOLD_SETTINGS["max_trades_day"]    = _gi("gold_max_trades_day", 10)
+            _GOLD_SETTINGS["max_losses_day"]    = _gi("gold_max_losses_day", 3)
+            _GOLD_SETTINGS["max_consec_losses"] = _gi("gold_max_consec_losses", 2)
+            _GOLD_SETTINGS["risk_usd"]          = _gf("gold_max_risk_usd", 1.0)
+            _GOLD_SETTINGS["rr_ratio"]          = _gf("gold_rr_ratio", 1.0)
+            for s_name, s_key, s_def in (("Asian", "gold_asian_max_losses", 2), ("London", "gold_london_max_losses", 2), ("New York", "gold_newyork_max_losses", 2)):
+                _GOLD_SESSION_LOSS_LIMITS[s_name] = _gi(s_key, s_def)
+
             for m in crud.get_user_strategy_models(db, target_uid):
                 model_policies[m.model_code.upper()] = {
                     "model_code":   m.model_code.upper(),
                     "display_name": m.display_name,
                     "is_enabled":   bool(m.is_enabled),
                     "risk_usd":     float(m.risk_usd),
+                    "rr_ratio":     float(m.rr_ratio) if m.rr_ratio is not None else None,
                 }
         else:
             max_trades, max_losses, max_consec = DEFAULT_MAX_TRADES_DAY, DEFAULT_MAX_LOSSES_DAY, DEFAULT_MAX_CONSEC_LOSS
@@ -102,6 +124,14 @@ from app.signals.signal_logger import load_signals
 from datetime import timedelta
 
 _SESSION_LOSS_LIMITS = {"Asian": 1, "London": 2, "New York": 3}
+_GOLD_SESSION_LOSS_LIMITS = {"Asian": 2, "London": 2, "New York": 2}
+_GOLD_SETTINGS = {
+    "max_trades_day": 10,
+    "max_losses_day": 3,
+    "max_consec_losses": 2,
+    "risk_usd": 1.0,
+    "rr_ratio": 1.0,
+}
 
 try:
     import MetaTrader5 as mt5
@@ -157,13 +187,15 @@ def trade_financials(t):
     sl_pips   = round(sl_dist / pip_size, 1)
     tp_pips   = round(tp_dist / pip_size, 1)
 
-    model_code = str(t.get("strategy_tier", "U1_STANDARD")).upper()
+    is_gold_sym = ("XAU" in symbol.upper() or "GOLD" in symbol.upper())
+    base_risk   = _GOLD_SETTINGS["risk_usd"] if is_gold_sym else RISK_USD
+    model_code  = str(t.get("strategy_tier", "U1_STANDARD")).upper()
     if model_code in MODEL_POLICIES:
         scaled_risk = float(MODEL_POLICIES[model_code]["risk_usd"])
-        risk_mult   = round(scaled_risk / max(RISK_USD, 0.01), 2)
+        risk_mult   = round(scaled_risk / max(base_risk, 0.01), 2)
     else:
         risk_mult   = float(t.get("risk_multiplier", 1.0))
-        scaled_risk = RISK_USD * risk_mult
+        scaled_risk = base_risk * risk_mult
 
     if t.get("lot") and float(t["lot"]) > 0:
         lot = float(t["lot"])
@@ -199,7 +231,8 @@ def trade_financials(t):
 def print_trade(idx, t, fin):
     result  = t["result"]
     tag     = "[WIN] " if result == "WIN" else "[LOSS]"
-    tier    = "U6 SNIPER ($%.2f)" % fin["target_risk"] if t.get("is_sniper") else "U1 STD ($%.2f)" % fin["target_risk"]
+    tier_code = t.get("strategy_tier") or ("U6_SNIPER" if t.get("is_sniper") else "U1_STANDARD")
+    tier    = "%s ($%.2f)" % (tier_code, fin["target_risk"])
     pnl_str = "+$%.2f" % fin["pnl"] if fin["pnl"] >= 0 else "-$%.2f" % abs(fin["pnl"])
 
     print("")
@@ -244,10 +277,16 @@ def run():
     if using_log:
         print("  Signal log found — using exact live entry prices for %s" % START_DATE)
     print("=" * 65)
-    print("  Risk Limits : Max %d trades/day (per pair) | Max %dR loss/day (overall) | Max %d consec losses (per pair)" % (
-        max_trades_day, max_losses_day, max_consec_loss))
-    print("  Session Caps: Asian=%d | London=%d | New York=%d losses/session" % (
+    print("  Forex Limits: Max %d trades/day (pair) | Max %dR loss/day | Max %d consec | Risk $%.2f | RR 1:%.1f" % (
+        max_trades_day, max_losses_day, max_consec_loss, RISK_USD, MIN_RR))
+    print("  Forex Sess  : Asian=%d | London=%d | New York=%d losses/session" % (
         _SESSION_LOSS_LIMITS["Asian"], _SESSION_LOSS_LIMITS["London"], _SESSION_LOSS_LIMITS["New York"]))
+    if any("XAU" in p.upper() for p in PAIRS):
+        print("  Gold Limits : Max %d trades/day | Max %dR loss/day | Max %d consec | Risk $%.2f | RR 1:%.1f" % (
+            _GOLD_SETTINGS["max_trades_day"], _GOLD_SETTINGS["max_losses_day"],
+            _GOLD_SETTINGS["max_consec_losses"], _GOLD_SETTINGS["risk_usd"], _GOLD_SETTINGS["rr_ratio"]))
+        print("  Gold Sess   : Asian=%d | London=%d | New York=%d losses/session" % (
+            _GOLD_SESSION_LOSS_LIMITS["Asian"], _GOLD_SESSION_LOSS_LIMITS["London"], _GOLD_SESSION_LOSS_LIMITS["New York"]))
     print("=" * 65)
 
     for symbol in PAIRS:
@@ -258,6 +297,7 @@ def run():
         df_m15 = load_candles(symbol, "M15")
         df5    = load_candles(symbol, "M5")
         df3    = load_candles(symbol, "M3")
+        df_m1  = load_candles(symbol, "M1") if "XAU" in symbol.upper() else None
         print("D1=%d H4=%d H1=%d M15=%d M5=%d M3=%d" % (len(df_d1), len(df_h4), len(df15), len(df_m15), len(df5), len(df3)), flush=True)
 
         if df15.empty or df5.empty or df3.empty:
@@ -369,6 +409,9 @@ def run():
 
         else:
             # No signal log — use MT5 backtest engine
+            is_gold_sym = ("XAU" in symbol.upper())
+            g3_policy_rr = (MODEL_POLICIES.get("G3_GOLD_1R") or {}).get("rr_ratio")
+            eff_gold_rr  = float(g3_policy_rr if g3_policy_rr is not None else _GOLD_SETTINGS["rr_ratio"])
             result = run_mtf_smc_backtest(
                 df15=df15, df5=df5, df3=df3,
                 symbol=symbol,
@@ -378,12 +421,14 @@ def run():
                 min_rr=MIN_RR,
                 allowed_sessions=["Asian", "London", "New York"],
                 apply_daily_protection=True,
-                max_daily_trades=max_trades_day,
-                max_daily_loss_r=float(max_losses_day),
-                max_consec_losses=max_consec_loss,
+                max_daily_trades=_GOLD_SETTINGS["max_trades_day"] if is_gold_sym else max_trades_day,
+                max_daily_loss_r=float(_GOLD_SETTINGS["max_losses_day"] if is_gold_sym else max_losses_day),
+                max_consec_losses=_GOLD_SETTINGS["max_consec_losses"] if is_gold_sym else max_consec_loss,
                 df_m15=df_m15,
                 df_h4=df_h4,
                 df_d1=df_d1,
+                df_m1=df_m1,
+                gold_rr=eff_gold_rr,
             )
             trades = result["all_trades"]
             if MODEL_POLICIES:
@@ -420,7 +465,7 @@ def run():
         })
         all_trades.extend(zip(kept_trades, fin_list))
 
-    # ── Enforce OVERALL max_losses_day chronologically across all pairs (1:1 live parity) ──
+    # ── Enforce independent max_losses_day & session caps for Forex vs Gold ──
     def _parse_ist_to_utc(ist_str):
         s = str(ist_str or "").replace(" IST", "").strip()
         try:
@@ -428,10 +473,14 @@ def run():
         except Exception:
             return pd.Timestamp.min
 
-    has_sess_cap = any(v > 0 for v in _SESSION_LOSS_LIMITS.values())
-    if (max_losses_day > 0 or has_sess_cap) and all_trades:
+    def _apply_group_risk_guard(group_trades, g_max_losses, g_sess_limits, label):
+        has_cap = any(v > 0 for v in g_sess_limits.values())
+        if not ((g_max_losses > 0 or has_cap) and group_trades):
+            for t, _ in group_trades:
+                t["_accepted"] = True
+            return 0
         indexed = []
-        for t, fin in all_trades:
+        for t, fin in group_trades:
             entry_utc = _parse_ist_to_utc(t.get("timestamp_ist"))
             exit_utc  = _parse_ist_to_utc(t.get("exit_time_ist"))
             if exit_utc < entry_utc:
@@ -444,7 +493,7 @@ def run():
         for entry_utc, _sym, exit_utc, t, fin in indexed:
             d = entry_utc.date()
             sess = t.get("session", "")
-            if max_losses_day > 0:
+            if g_max_losses > 0:
                 closed_losses_today = sum(
                     1 for a_d, _a_s, a_exit, a_res in accepted
                     if a_d == d and a_exit <= entry_utc and a_res == "LOSS"
@@ -453,10 +502,10 @@ def run():
                     1 for a_d, _a_s, a_exit, _a_res in accepted
                     if a_d == d and a_exit > entry_utc
                 )
-                if (closed_losses_today + open_today) >= max_losses_day:
+                if (closed_losses_today + open_today) >= g_max_losses:
                     capped_out += 1
                     continue
-            sess_cap = _SESSION_LOSS_LIMITS.get(sess, 0)
+            sess_cap = g_sess_limits.get(sess, 0)
             if sess_cap > 0:
                 closed_sess_losses = sum(
                     1 for a_d, a_s, a_exit, a_res in accepted
@@ -467,9 +516,15 @@ def run():
                     continue
             accepted.append((d, sess, exit_utc, t.get("result")))
             t["_accepted"] = True
-
         if capped_out > 0:
-            print("\n  [Global Risk Guard] Blocked %d trade(s) after daily/session loss limits reached." % capped_out)
+            print("\n  [%s Risk Guard] Blocked %d trade(s) after daily/session loss limits reached." % (label, capped_out))
+        return capped_out
+
+    if all_trades:
+        forex_trades = [(t, fin) for (t, fin) in all_trades if "XAU" not in str(t.get("pair", "")).upper()]
+        gold_trades  = [(t, fin) for (t, fin) in all_trades if "XAU" in str(t.get("pair", "")).upper()]
+        _apply_group_risk_guard(forex_trades, max_losses_day, _SESSION_LOSS_LIMITS, "Forex")
+        _apply_group_risk_guard(gold_trades, _GOLD_SETTINGS["max_losses_day"], _GOLD_SESSION_LOSS_LIMITS, "Gold")
         all_trades = [(t, fin) for (t, fin) in all_trades if t.pop("_accepted", False)]
 
     # Recompute pair_results and print per-pair breakdown after overall cap

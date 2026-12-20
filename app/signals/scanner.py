@@ -35,12 +35,13 @@ _candle_cache: dict = {}
 # backtest sees on each M5 candle iteration. Old values (M5=10min, M15=30min)
 # meant the scanner could analyse 30-min-old swing highs/lows.
 CACHE_TTL_SECONDS: dict = {
-    "M3":  3  * 60,    # 3 min  — refresh every M3 candle
-    "M5":  5  * 60,    # 5 min  — refresh every M5 candle
-    "M15": 10 * 60,    # 10 min — swing detection needs recent closed candles
-    "H1":  60 * 60,    # 1 hour
-    "H4":  4  * 3600,  # 4 hours
-    "D1":  8  * 3600,  # 8 hours
+    "M1":  60,         # 1 min  — always fetch latest closed M1 candle (Gold)
+    "M3":  60,         # 1 min  — always fetch latest closed M3 candle
+    "M5":  60,         # 1 min  — always fetch latest closed M5 candle
+    "M15": 3  * 60,    # 3 min  — keep M15 RSI/BB fresh on every scan
+    "H1":  5  * 60,    # 5 min  — never miss a newly closed H1 bar
+    "H4":  15 * 60,    # 15 min — keep H4 EMA alignment current
+    "D1":  60 * 60,    # 1 hour
 }
 CACHE_TTL_SECONDS_DEFAULT = 10 * 60   # 10 min fallback for unknown TFs
 
@@ -54,10 +55,9 @@ logger = logging.getLogger(__name__)
 
 # Multi-Model 16-Pair Universe (AUDUSD, AUDJPY, CADJPY, NZDCAD, CHFJPY, EURGBP removed; U6/U1 gated internally to CLEAN10_SMC_PAIRS; U7/U8 scan all 16 pairs)
 PAIRS = [
-    "EURUSD", "GBPUSD", "USDCHF", "USDCAD",
-    "EURJPY", "EURCHF", "EURCAD", "EURAUD",
-    "USDJPY", "NZDUSD", "AUDCAD", "AUDCHF",
-    "GBPJPY", "CADCHF", "EURNZD", "GBPAUD",
+    "EURCHF", "CADCHF", "EURAUD", "GBPUSD", "EURCAD",
+    "USDCHF", "GBPAUD", "EURNZD", "AUDCHF", "USDJPY",
+    "XAUUSD",
 ]
 
 HTF_MAP = {"M3": "M15", "M5": "H1", "M15": "H4"}
@@ -541,6 +541,8 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
         logger.warning("[VariantC] %s skipped: M3 data unavailable after retry", symbol)
         return None
 
+    df_m1 = _strip_forming(_load_live(symbol, "M1", count=150), "M1") if "XAU" in symbol.upper() else None
+
     setup = evaluate_mtf_smc_setup(
         df15=df15, df5=df5, df3=df3,
         symbol=symbol, disp_threshold=disp_threshold,
@@ -548,6 +550,7 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
         df_m15=df_m15,
         df_h4=df_h4,
         df_d1=df_d1,
+        df_m1=df_m1,
     )
 
     if not setup or not setup.get("valid"):
@@ -650,7 +653,7 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
 
     # ── Guard 5: RR check from M3 trigger entry (same basis as backtest) ──────
     effective_rr = (tp_dist / sl_dist) if sl_dist > 0 else 0.0
-    min_req_rr = 2.45 if setup.get("is_sniper") else MIN_RR_AFTER_FILL
+    min_req_rr = 0.95 if setup.get("strategy_tier") == "G3_GOLD_1R" else (2.45 if setup.get("is_sniper") else MIN_RR_AFTER_FILL)
     if effective_rr < min_req_rr:
         logger.info(
             "[VariantC] %s skipped: R/R %.2f below min %.2f at M3 trigger entry",
@@ -666,7 +669,7 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
         # Drift from live_price is already validated above (Guard 2).
         "entry_price":     entry_price,
         "signal_entry":    entry_price,
-        "entry_type":      "market",
+        "entry_type":      setup.get("entry_type", "market"),
         "stop_loss":       sl_price,
         "take_profit":     tp_price,
         "rr_ratio":        f"1:{effective_rr:.2f}",
@@ -809,6 +812,7 @@ def scan_pair_all_m5_candles(
 
     _last_evaluated_m5_time[symbol] = df5_full.iloc[-1]["time"]
 
+    df_m1_full = _strip_forming(_load_live(symbol, "M1", count=250), "M1") if "XAU" in symbol.upper() else None
     signals = []
     for idx in new_candles.index:
         df5_slice = df5_full.iloc[: idx + 1]
@@ -820,6 +824,7 @@ def scan_pair_all_m5_candles(
             df_m15=df_m15,
             df_h4=df_h4,
             df_d1=df_d1,
+            df_m1=df_m1_full,
         )
 
         if not setup or not setup.get("valid"):

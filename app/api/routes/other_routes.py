@@ -22,6 +22,8 @@ def get_performance(db: Session = Depends(get_db), user=Depends(get_current_user
 def get_settings(db: Session = Depends(get_db), user=Depends(get_current_user)):
     keys = ["max_risk_usd", "max_trades_day", "max_losses_day", "max_consec_losses",
             "asian_max_losses", "london_max_losses", "newyork_max_losses", "rr_ratio",
+            "gold_max_risk_usd", "gold_max_trades_day", "gold_max_losses_day", "gold_max_consec_losses",
+            "gold_asian_max_losses", "gold_london_max_losses", "gold_newyork_max_losses", "gold_rr_ratio",
             "london_session", "newyork_session", "telegram_alerts", "data_source", "execution_mode"]
     res = {k: crud.get_setting(db, user.id, k) for k in keys}
     if res.get("asian_max_losses") is None:
@@ -30,6 +32,22 @@ def get_settings(db: Session = Depends(get_db), user=Depends(get_current_user)):
         res["london_max_losses"] = "2"
     if res.get("newyork_max_losses") is None:
         res["newyork_max_losses"] = "3"
+    if res.get("gold_max_risk_usd") is None:
+        res["gold_max_risk_usd"] = "1.0"
+    if res.get("gold_max_trades_day") is None:
+        res["gold_max_trades_day"] = "10"
+    if res.get("gold_max_losses_day") is None:
+        res["gold_max_losses_day"] = "3"
+    if res.get("gold_max_consec_losses") is None:
+        res["gold_max_consec_losses"] = "2"
+    if res.get("gold_asian_max_losses") is None:
+        res["gold_asian_max_losses"] = "2"
+    if res.get("gold_london_max_losses") is None:
+        res["gold_london_max_losses"] = "2"
+    if res.get("gold_newyork_max_losses") is None:
+        res["gold_newyork_max_losses"] = "2"
+    if res.get("gold_rr_ratio") is None:
+        res["gold_rr_ratio"] = "1.0"
     res["mt5_login"] = user.mt5_login or ""
     res["mt5_server"] = user.mt5_server or ""
     res["telegram_chat_id"] = user.telegram_chat_id or ""

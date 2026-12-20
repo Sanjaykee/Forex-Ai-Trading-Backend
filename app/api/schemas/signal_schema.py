@@ -108,6 +108,14 @@ class SettingsUpdate(BaseModel):
     london_max_losses: Optional[int]   = None
     newyork_max_losses: Optional[int]  = None
     rr_ratio:          Optional[float] = None
+    gold_max_risk_usd:       Optional[float] = None
+    gold_max_trades_day:     Optional[int]   = None
+    gold_max_losses_day:     Optional[int]   = None
+    gold_max_consec_losses:  Optional[int]   = None
+    gold_asian_max_losses:   Optional[int]   = None
+    gold_london_max_losses:  Optional[int]   = None
+    gold_newyork_max_losses: Optional[int]   = None
+    gold_rr_ratio:           Optional[float] = None
     london_session:    Optional[bool]  = None
     newyork_session:   Optional[bool]  = None
     telegram_alerts:   Optional[bool]  = None

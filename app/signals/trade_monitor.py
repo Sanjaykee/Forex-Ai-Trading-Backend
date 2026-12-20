@@ -83,6 +83,63 @@ async def check_open_trades():
                 else:
                     pip_size = 0.0001
 
+                # Sync authoritative MT5 order/position/deal state before local bid/ask heuristics
+                mt5_state = None
+                if trade.mt5_ticket:
+                    from app.mt5.order_manager import get_mt5_ticket_status
+                    mt5_info = get_mt5_ticket_status(str(trade.mt5_ticket))
+                    if mt5_info is not None:
+                        mt5_state = mt5_info.get("state")
+                        if mt5_state == "CLOSED":
+                            res_status = mt5_info["result"]
+                            real_profit = float(mt5_info["profit_usd"])
+                            c_price = float(mt5_info["close_price"])
+                            pips = round(abs(c_price - entry) / pip_size, 1)
+
+                            trade.close_price = c_price
+                            trade.close_time = mt5_info["close_time"]
+                            trade.profit_usd = real_profit
+                            trade.result = res_status
+                            db.commit()
+
+                            logger.info(
+                                f"[TradeMonitor] Trade #{trade.id} ({symbol}) synced CLOSED from MT5: "
+                                f"{res_status} ${real_profit:+.2f} ({pips}p)"
+                            )
+                            owner = db.query(models.User).filter(models.User.id == trade.user_id).first()
+                            owner_chat_id = owner.telegram_chat_id if owner else None
+                            _notify_closed(
+                                db,
+                                owner_chat_id,
+                                {
+                                    "symbol": symbol,
+                                    "direction": direction,
+                                    "entry": entry,
+                                    "close_price": c_price,
+                                    "profit_usd": real_profit,
+                                    "pips": pips,
+                                    "result": res_status,
+                                    "ticket": trade.mt5_ticket or str(trade.id),
+                                },
+                                entry,
+                            )
+                            continue
+                        if trade.result == "PENDING" and mt5_state == "OPEN":
+                            trade.result = "OPEN"
+                            db.commit()
+                            logger.info(f"[TradeMonitor] Pending limit order #{trade.id} ({symbol}) filled in MT5 -> Trade is now OPEN")
+                            continue
+                        if trade.result == "PENDING" and mt5_state == "CANCELLED":
+                            trade.result = "CANCELLED"
+                            trade.profit_usd = 0.0
+                            trade.close_time = datetime.utcnow()
+                            db.commit()
+                            logger.info(f"[TradeMonitor] Pending limit order #{trade.id} ({symbol}) CANCELLED in MT5")
+                            continue
+                        if trade.result == "OPEN" and mt5_state == "OPEN":
+                            # Position is still open on MT5; let MT5 server-side SL/TP close it
+                            continue
+
                 # If this is a pending limit order waiting to fill:
                 if trade.result == "PENDING":
                     # Order fills when Bid reaches the signal entry zone (BUY LIMIT placed at entry + spread)
