@@ -852,8 +852,8 @@ def scan_pair_all_m5_candles(
         tp_price      = float(setup["take_profit"])
         ref_entry     = float(setup["entry_price"])
         m3_trigger_ts = setup.get("entry_time")
-        if setup.get("strategy_tier") == "G3_GOLD_1R" and df_m1 is not None and not df_m1.empty:
-            live_price = float(df_m1.iloc[-1]["close"])
+        if setup.get("strategy_tier") == "G3_GOLD_1R" and df_m1_full is not None and not df_m1_full.empty:
+            live_price = float(df_m1_full.iloc[-1]["close"])
         else:
             live_price = float(df5_slice.iloc[-1]["close"])
 
