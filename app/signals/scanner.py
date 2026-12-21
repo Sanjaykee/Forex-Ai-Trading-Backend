@@ -204,17 +204,22 @@ def _load_live(symbol: str, tf: str, count: int) -> pd.DataFrame:
             # 2. Daily rollover gaps: brokers (e.g. IC Markets) pause for 10-15 min between 21:00 and 23:00 UTC daily
             ts_series = pd.Series(pd.to_datetime(times))
             unexpected_gaps = []
+            _is_gold_gap = ("XAU" in symbol.upper())
             for i in range(1, len(ts_series)):
                 gap_min = (ts_series.iloc[i] - ts_series.iloc[i - 1]).total_seconds() / 60
                 prev_wd = ts_series.iloc[i - 1].weekday()   # 4=Fri, 5=Sat, 6=Sun
                 prev_hr = ts_series.iloc[i - 1].hour
+                curr_wd = ts_series.iloc[i].weekday()
                 is_weekend_gap = (
-                    (prev_wd == 4 and (prev_hr >= 20 or tf in ("H4", "D1"))) or  # Friday last bar
+                    (prev_wd == 4 and (prev_hr >= 20 or tf in ("H4", "D1") or (_is_gold_gap and curr_wd in (6, 0)))) or  # Friday last bar
                     (prev_wd == 3 and prev_hr >= 20 and tf == "D1") or           # Friday D1 opens 21:00/22:00 UTC Thu
                     prev_wd == 5 or                                              # Saturday
                     (prev_wd == 6 and prev_hr < 21)                              # Sunday before 21:00
                 )
-                is_daily_rollover = (prev_hr in (21, 22) and gap_min <= 20)
+                if _is_gold_gap:
+                    is_daily_rollover = (prev_hr in (20, 21, 22, 23) and gap_min <= 90)
+                else:
+                    is_daily_rollover = (prev_hr in (21, 22) and gap_min <= 20)
 
                 if not is_weekend_gap and not is_daily_rollover:
                     unexpected_gaps.append(gap_min)
