@@ -565,17 +565,21 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
 
     raw_score        = setup["score"]
     normalized_score = round(raw_score / 14.0 * 100, 2)
-    pip_mult         = 100.0 if "JPY" in symbol.upper() else 10000.0
-    pip_size         = 0.01 if "JPY" in symbol.upper() else 0.0001
+    _is_jpy_or_gold  = ("JPY" in symbol.upper() or "XAU" in symbol.upper())
+    pip_mult         = 100.0 if _is_jpy_or_gold else 10000.0
+    pip_size         = 0.01 if _is_jpy_or_gold else 0.0001
 
     from app.risk.position_sizer import get_min_sl_pips
 
     direction     = setup["direction"]
     sl_price      = float(setup["stop_loss"])
     tp_price      = float(setup["take_profit"])
-    ref_entry     = float(setup["entry_price"])  # M3 trigger candle close = backtest fill price
+    ref_entry     = float(setup["entry_price"])  # M3/M1 trigger candle close = backtest fill price
     m3_trigger_ts = setup.get("entry_time")
-    live_price    = float(df5.iloc[-1]["close"])
+    if setup.get("strategy_tier") == "G3_GOLD_1R" and df_m1 is not None and not df_m1.empty:
+        live_price = float(df_m1.iloc[-1]["close"])
+    else:
+        live_price = float(df5.iloc[-1]["close"])
 
     # ── Guard 1: M3 trigger age ───────────────────────────────────────────────
     # Backtest fills at the M3 trigger close immediately on each M5 iteration.
@@ -745,7 +749,7 @@ def _apply_spread(symbol: str, direction: str, entry: float) -> float:
     BUY  fills at ask = mid + spread  (effective_entry > entry)
     SELL fills at bid = mid - spread  (effective_entry < entry)
     """
-    pip_size     = 0.01 if "JPY" in symbol.upper() else 0.0001
+    pip_size     = 0.01 if ("JPY" in symbol.upper() or "XAU" in symbol.upper()) else 0.0001
     spread_price = SPREAD_PIPS.get(symbol.upper(), 1.5) * pip_size
     if direction == "BUY":
         return round(entry + spread_price, 5)
@@ -832,8 +836,9 @@ def scan_pair_all_m5_candles(
 
         raw_score        = setup["score"]
         normalized_score = round(raw_score / 14.0 * 100, 2)
-        pip_mult         = 100.0 if "JPY" in symbol.upper() else 10000.0
-        pip_size         = 0.01 if "JPY" in symbol.upper() else 0.0001
+        _is_jpy_or_gold  = ("JPY" in symbol.upper() or "XAU" in symbol.upper())
+        pip_mult         = 100.0 if _is_jpy_or_gold else 10000.0
+        pip_size         = 0.01 if _is_jpy_or_gold else 0.0001
 
         from app.risk.position_sizer import get_min_sl_pips
 
@@ -842,7 +847,10 @@ def scan_pair_all_m5_candles(
         tp_price      = float(setup["take_profit"])
         ref_entry     = float(setup["entry_price"])
         m3_trigger_ts = setup.get("entry_time")
-        live_price    = float(df5_slice.iloc[-1]["close"])
+        if setup.get("strategy_tier") == "G3_GOLD_1R" and df_m1 is not None and not df_m1.empty:
+            live_price = float(df_m1.iloc[-1]["close"])
+        else:
+            live_price = float(df5_slice.iloc[-1]["close"])
 
         # Guard 1: M3 trigger age (90-min window matching backtest)
         now_utc = datetime.now(timezone.utc)

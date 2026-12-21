@@ -354,17 +354,17 @@ def _get_session() -> str:
 
 def _apply_slippage_buffer(symbol: str, direction: str, sl: float) -> float:
     """Widen SL by slippage only at order submission - not before validation."""
-    pip_size  = 0.01 if "JPY" in symbol.upper() else 0.0001
+    pip_size  = 0.01 if ("JPY" in symbol.upper() or "XAU" in symbol.upper()) else 0.0001
     slip_pips = SLIPPAGE_PIPS.get("JPY" if "JPY" in symbol.upper() else "default")
     buf = slip_pips * pip_size
-    return round(sl - buf if direction == "BUY" else sl + buf, 5)
+    return round(sl - buf if direction == "BUY" else sl + buf, 2 if "XAU" in symbol.upper() else 5)
 
 
 # -- Fix 2: Spread check (50% threshold) --------------------------------------
 
 def _spread_ok(symbol: str, sl: float, entry: float, spread_pips: float) -> tuple:
     """Return (ok, reason). Reject only if spread > 50% of SL (extreme conditions)."""
-    pip_size = 0.01 if "JPY" in symbol.upper() else 0.0001
+    pip_size = 0.01 if ("JPY" in symbol.upper() or "XAU" in symbol.upper()) else 0.0001
     sl_pips  = abs(entry - sl) / pip_size
     if sl_pips <= 0:
         return False, "zero SL distance"
@@ -406,7 +406,7 @@ def _is_duplicate(db, user_id: int, symbol: str, direction: str,
 
         # Same-SL / Same-Zone dedup while prior trade is still OPEN/PENDING (matches backtest active_trades guard)
         if sl is not None:
-            pip_unit = 0.01 if "JPY" in symbol.upper() else 0.0001
+            pip_unit = 0.01 if ("JPY" in symbol.upper() or "XAU" in symbol.upper()) else 0.0001
             for t in active_list:
                 if t.direction == direction and t.stop_loss is not None:
                     if abs(float(t.stop_loss) - float(sl)) <= 1.5 * pip_unit:
@@ -596,7 +596,7 @@ def _get_symbol_info(symbol: str, user) -> dict | None:
         _, get_live_price_fn, _, _ = get_fetcher()
         price = get_live_price_fn(symbol)
         if price and price.get("bid") and price.get("ask"):
-            pip = 0.01 if "JPY" in symbol.upper() else 0.0001
+            pip = 0.01 if ("JPY" in symbol.upper() or "XAU" in symbol.upper()) else 0.0001
             sym_info["spread_pips"] = round((float(price["ask"]) - float(price["bid"])) / pip, 2)
     except Exception as e:
         logger.warning("[VariantC] get_symbol_info %s failed: %s", symbol, e)
@@ -1445,12 +1445,15 @@ async def auto_scan_loop():
 
 async def gold_scan_loop():
     """Dedicated 1-minute scan loop for XAUUSD (G3_GOLD_1R M1 Micro-CHoCH immediate trigger)."""
-    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (active 01:00-18:59 UTC).")
+    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (active 01:00-18:59 UTC, Mon-Fri).")
     await asyncio.sleep(20)
 
     while True:
         now_utc = datetime.now(timezone.utc)
-        if 1 <= now_utc.hour < 19:
+        weekday = now_utc.weekday()
+        hour    = now_utc.hour
+        is_weekend = (weekday == 4 and hour >= 22) or weekday == 5 or (weekday == 6 and hour < 21)
+        if not is_weekend and 1 <= hour < 19:
             from app.signals.scanner import PAIRS as _PAIRS
             gold_pairs = [p for p in _PAIRS if "XAU" in p.upper()]
             if gold_pairs:
