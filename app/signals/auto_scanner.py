@@ -816,12 +816,44 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
     symbol    = r["symbol"]
     direction = r["direction"]
 
+    model_code = r.get("strategy_tier", "U1_STANDARD")
+    is_immediate_mkt = (model_code == "G3_GOLD_1R" or r.get("entry_type") == "immediate_market")
+
+    # Live slippage & RR guard for Gold immediate market orders:
+    # Check actual MT5 bid/ask before inserting the trade or submitting a market
+    # order so stale entry_ref prices cannot collapse RR (e.g. 1:1.0 -> 1:0.33).
+    if is_immediate_mkt and "XAU" in symbol.upper():
+        try:
+            max_gold_drift = float(os.environ.get("GOLD_MAX_MKT_DRIFT_USD", "0.80"))
+            min_gold_rr    = float(os.environ.get("GOLD_MIN_LIVE_RR", "0.90"))
+            _, get_live_price_fn, _, _ = get_fetcher()
+            px = get_live_price_fn(symbol) if get_live_price_fn else None
+            if px and px.get("bid") and px.get("ask"):
+                live_fill = float(px["ask"]) if direction == "BUY" else float(px["bid"])
+                drift_usd = abs(live_fill - entry_ref)
+                if direction == "BUY":
+                    live_risk   = live_fill - sl
+                    live_reward = tp - live_fill
+                else:
+                    live_risk   = sl - live_fill
+                    live_reward = live_fill - tp
+                live_rr = (live_reward / live_risk) if live_risk > 0 else 0.0
+                if drift_usd > max_gold_drift or live_rr < min_gold_rr:
+                    logger.warning(
+                        "[VariantC] %s %s [%s] skipped by live Gold guard: "
+                        "ref=%.2f live_fill=%.2f drift=$%.2f (max $%.2f) live_rr=%.2f (min %.2f)",
+                        symbol, direction, model_code, entry_ref, live_fill,
+                        drift_usd, max_gold_drift, live_rr, min_gold_rr,
+                    )
+                    return
+        except Exception as _gx:
+            logger.debug("[VariantC] Gold live guard check error (proceeding): %s", _gx)
+
     saved = crud.create_signal(
         db, _build_signal_data(user, r, entry_ref, sl, tp, lot,
                                risk_usd, rr_ratio, "auto_approved", spread_pips)
     )
 
-    model_code = r.get("strategy_tier", "U1_STANDARD")
     display_name = r.get("model_display_name") or _DEFAULT_MODEL_NAMES.get(
         model_code, "U6 Sniper" if r.get("is_sniper") else "U1 Standard"
     )
@@ -847,7 +879,6 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
     db.commit()
     db.refresh(trade)
 
-    is_immediate_mkt = (model_code == "G3_GOLD_1R" or r.get("entry_type") == "immediate_market")
     order_entry = 0.0 if is_immediate_mkt else entry_ref
     logger.info("[VariantC] %s %s [%s risk=$%.2f] %s order submitting lot=%.4f entry=%s SL=%s TP=%s",
                 symbol, direction, model_code, risk_usd,
@@ -1444,8 +1475,8 @@ async def auto_scan_loop():
 
 
 async def gold_scan_loop():
-    """Dedicated 1-minute scan loop for XAUUSD (G3_GOLD_1R M1 Micro-CHoCH immediate trigger)."""
-    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (active 01:00-18:59 UTC, Mon-Fri).")
+    """Dedicated 1-minute scan loop for XAUUSD (G3_GOLD_1R Sniper Option A: 08,10,12-16 UTC)."""
+    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (Sniper Option A: 08,10,12-16 UTC, Mon-Fri).")
     await asyncio.sleep(20)
 
     while True:
@@ -1453,7 +1484,7 @@ async def gold_scan_loop():
         weekday = now_utc.weekday()
         hour    = now_utc.hour
         is_weekend = (weekday == 4 and hour >= 22) or weekday == 5 or (weekday == 6 and hour < 21)
-        if not is_weekend and 1 <= hour < 19:
+        if not is_weekend and hour in (8, 10, 12, 13, 14, 15, 16):
             from app.signals.scanner import PAIRS as _PAIRS
             gold_pairs = [p for p in _PAIRS if "XAU" in p.upper()]
             if gold_pairs:

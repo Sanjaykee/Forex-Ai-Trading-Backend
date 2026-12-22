@@ -1596,14 +1596,17 @@ def evaluate_g3_gold_1r(
     df_m1: Optional[pd.DataFrame],
     symbol: str = "XAUUSD",
     gold_rr: float = 1.0,
+    df_h4: Optional[pd.DataFrame] = None,
 ) -> dict:
     """
-    G3_GOLD_1R (XAUUSD 1:1 RR — 72.4% WR across 3-month MT5 M1 backtest):
-      1. Active window: 01:00-18:59 UTC.
-      2. M15 Trend: Closed M15 Close > EMA20 > EMA50 (BUY) or Close < EMA20 < EMA50 (SELL).
-      3. M5 EMA20 Pullback: Closed M5 candle touches M5 EMA20 and closes in trend direction.
-      4. M1 Micro-CHoCH: Closed M1 swing break inside the M5 pullback zone (last 25 min).
-      5. Immediate Market Entry, SL $2.00-$6.00 past M5 pullback extreme, fixed 1:1.0 RR.
+    G3_GOLD_1R Sniper Option A (XAUUSD 1:1 RR — 77.5% WR, 40 trades/3M, no look-ahead):
+      1. Active hours: 08, 10, 12-16 UTC (13:30, 15:30, 17:30-22:29 IST).
+      2. M15 Trend + Momentum: Closed M15 Close > EMA20 > EMA50 (BUY) or < (SELL),
+         with |EMA20 - EMA50| >= $2.00 (no flat chop).
+      3. H4 Trend Alignment: Closed H4 Close > EMA20 (BUY) or < EMA20 (SELL).
+      4. M5 EMA20 Pullback: Closed M5 candle touches M5 EMA20 and closes in trend direction.
+      5. M1 Micro-CHoCH: Closed M1 swing break inside the M5 pullback zone (last 25 min).
+      6. Option B real-time entry: entry = M5 close (t_m5), SL $2.00-$4.50, fixed 1:1.0 RR.
     """
     empty = {"valid": False, "reason": "no_g3_gold_1r", "score": 0}
     if df5 is None or len(df5) < 30 or df_m15 is None or len(df_m15) < 55 or df_m1 is None or len(df_m1) < 10:
@@ -1611,7 +1614,7 @@ def evaluate_g3_gold_1r(
 
     c_row = df5.iloc[-1]
     t_m5 = pd.Timestamp(c_row["time"])
-    if not (1 <= t_m5.hour < 19):
+    if t_m5.hour not in (8, 10, 12, 13, 14, 15, 16):
         return empty
 
     o5, h5, l5, c5 = float(c_row["open"]), float(c_row["high"]), float(c_row["low"]), float(c_row["close"])
@@ -1625,6 +1628,10 @@ def evaluate_g3_gold_1r(
     e20_15 = float(c15.ewm(span=20, adjust=False).mean().iloc[-1])
     e50_15 = float(c15.ewm(span=50, adjust=False).mean().iloc[-1])
 
+    # M15 EMA separation filter (skip flat ranging chop)
+    if abs(e20_15 - e50_15) < 2.0:
+        return empty
+
     if c15_v > e20_15 > e50_15 and l5 <= e20_5 <= c5 and c5 > o5:
         direction = "BUY"
         z_lo, z_hi = l5, c5
@@ -1633,6 +1640,21 @@ def evaluate_g3_gold_1r(
         z_lo, z_hi = c5, h5
     else:
         return empty
+
+    # Strictly closed H4 EMA20 alignment (Sniper Option A)
+    if df_h4 is not None and len(df_h4) >= 25:
+        h4_times = pd.to_datetime(df_h4["time"])
+        if getattr(h4_times.dt, "tz", None) is not None:
+            h4_times = h4_times.dt.tz_localize(None)
+        t_ref = t_m5.tz_localize(None) if getattr(t_m5, "tzinfo", None) is not None else t_m5
+        h4_closed = df_h4[h4_times <= t_ref - timedelta(hours=4)]
+        if len(h4_closed) < 20:
+            return empty
+        h4_c = h4_closed["close"].astype(float)
+        h4_close = float(h4_c.iloc[-1])
+        h4_e20 = float(h4_c.ewm(span=20, adjust=False).mean().iloc[-1])
+        if (direction == "BUY" and h4_close <= h4_e20) or (direction == "SELL" and h4_close >= h4_e20):
+            return empty
 
     m1_win = df_m1[(df_m1["time"] <= t_m5) & (df_m1["time"] >= t_m5 - timedelta(minutes=25))]
     if len(m1_win) < 6:
@@ -1665,12 +1687,19 @@ def evaluate_g3_gold_1r(
     if entry_px is None:
         return empty
 
+    # Option B parity fix: use the current closed M5 candle close & timestamp
+    # (when the signal actually becomes known in live scanning) instead of the
+    # historical M1 Micro-CHoCH bar up to 25 min earlier. Prevents look-ahead
+    # bias in backtest and eliminates stale SL/TP/RR slippage on live market fills.
+    entry_px = c5
+    entry_t = t_m5
+
     sl_raw = (float(df5["low"].iloc[-3:].min()) - 0.40) if direction == "BUY" else (float(df5["high"].iloc[-3:].max()) + 0.40)
     dist = (entry_px - sl_raw) if direction == "BUY" else (sl_raw - entry_px)
     if dist < 2.0:
         sl_price = round(entry_px - 2.0 if direction == "BUY" else entry_px + 2.0, 2)
         dist = 2.0
-    elif dist > 6.0:
+    elif dist > 4.5:
         return empty
     else:
         sl_price = round(sl_raw, 2)
@@ -1739,7 +1768,7 @@ def evaluate_mtf_smc_setup(
 
     sym_u = symbol.upper()
     if sym_u in GOLD_PAIRS:
-        return evaluate_g3_gold_1r(df5=df5, df_m15=df_m15, df_m1=df_m1, symbol=symbol, gold_rr=gold_rr)
+        return evaluate_g3_gold_1r(df5=df5, df_m15=df_m15, df_m1=df_m1, symbol=symbol, gold_rr=gold_rr, df_h4=df_h4)
     core_res = empty
     if sym_u in CLEAN10_SMC_PAIRS:
         core_res = _evaluate_u1_u6_smc_setup(

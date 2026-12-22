@@ -615,7 +615,7 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
     drift      = abs(live_price - ref_entry)
     drift_pips = drift / pip_size
 
-    if drift_pips > MAX_ENTRY_DRIFT_PIPS:
+    if MAX_ENTRY_DRIFT_PIPS < 999.0 and drift_pips > MAX_ENTRY_DRIFT_PIPS:
         logger.info(
             "[VariantC] %s skipped: entry drift %.1f pips > max %.0f pips "
             "(ref=%.5f live=%.5f) — not the same trade as backtest",
@@ -877,7 +877,7 @@ def scan_pair_all_m5_candles(
         # Guard 2: Entry drift
         drift      = abs(live_price - ref_entry)
         drift_pips = drift / pip_size
-        if drift_pips > MAX_ENTRY_DRIFT_PIPS:
+        if MAX_ENTRY_DRIFT_PIPS < 999.0 and drift_pips > MAX_ENTRY_DRIFT_PIPS:
             logger.info(
                 "[VariantC] %s M5[%d] skipped: drift %.1f pips > max %.0f pips",
                 symbol, idx, drift_pips, MAX_ENTRY_DRIFT_PIPS,
