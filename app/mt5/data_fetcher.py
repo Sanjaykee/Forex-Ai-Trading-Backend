@@ -37,8 +37,12 @@ def _broker_utc_offset_hours(symbol: str = "EURUSD") -> int:
             tick = mt5.symbol_info_tick(symbol) or mt5.symbol_info_tick("EURUSD")
             if tick is not None and getattr(tick, "time", 0):
                 diff_s = float(tick.time) - time.time()
-                if abs(diff_s) <= 14 * 3600:
-                    off = int(round(diff_s / 3600.0))
+                off = int(round(diff_s / 3600.0))
+                # Only trust live tick auto-detection when the tick is fresh (within
+                # 2 min of a whole-hour UTC offset). On weekends/holidays (e.g. Christmas
+                # close) tick.time freezes and drifts behind system UTC, which previously
+                # corrupted offset_h to e.g. -9 and shifted all candles by +11 hours!
+                if 0 <= off <= 12 and abs(diff_s - off * 3600.0) <= 120.0:
                     _CACHED_BROKER_OFFSET_HOURS = off
                     return off
         except Exception:
