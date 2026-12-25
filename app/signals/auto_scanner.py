@@ -679,6 +679,7 @@ _DEFAULT_MODEL_NAMES = {
     "U7_RAID_RSI": "U7 Raid RSI",
     "G3_GOLD_1R": "G3 Gold 1R",
     "G4_GOLD_LSP_PRO": "G4 Liquidity Sniper PRO",
+    "G5_GOLD_SETUP06": "G5 SMC Setup 06",
 }
 
 
@@ -1477,8 +1478,8 @@ async def auto_scan_loop():
 
 
 async def gold_scan_loop():
-    """Dedicated 1-minute scan loop for XAUUSD (G3_GOLD_1R Option A: 08,10,12-16 UTC; G4_GOLD_LSP_PRO: 06-16 UTC)."""
-    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (G3: 08,10,12-16 UTC | G4 LSP PRO: 06-16 UTC, Mon-Fri).")
+    """Dedicated 1-minute scan loop for XAUUSD (G3: 08,10,12-16 UTC | G4 LSP PRO: 06-16 UTC | G5 Setup 06: 24h Mon-Fri)."""
+    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (G3: 08,10,12-16 | G4: 06-16 | G5 Setup06: 24h Mon-Fri).")
     await asyncio.sleep(20)
 
     while True:
@@ -1486,7 +1487,7 @@ async def gold_scan_loop():
         weekday = now_utc.weekday()
         hour    = now_utc.hour
         is_weekend = (weekday == 4 and hour >= 22) or weekday == 5 or (weekday == 6 and hour < 21)
-        if not is_weekend and 6 <= hour < 17:
+        if not is_weekend:
             from app.signals.scanner import PAIRS as _PAIRS
             gold_pairs = [p for p in _PAIRS if "XAU" in p.upper()]
             if gold_pairs:

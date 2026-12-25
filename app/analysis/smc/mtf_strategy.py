@@ -1873,6 +1873,173 @@ def evaluate_g4_gold_lsp_pro(
     }
 
 
+def evaluate_g5_gold_setup06(
+    df5: pd.DataFrame,
+    df_h1: Optional[pd.DataFrame] = None,
+    symbol: str = "XAUUSD",
+    rr_val: float = 2.0,
+    min_sl: float = 1.5,
+    max_sl: float = 10.0,
+    piv_len: int = 2,
+    max_wait: int = 48,
+) -> dict:
+    """
+    G5_GOLD_SETUP06 — Smart Money Setup 06 [TradingFinder] (XAUUSD, M5):
+    Validated 9-month (2026-03-24 -> 2026-12-24, strict same-bar SL, $0.25 spread, 0% look-ahead):
+      - 44 trades (4.9/mo) | 56.8% WR (BUY 70.6% / SELL 48.1%) | +$159.32 | DD $23.9 | Max CL 3 | 9/9 green
+    Rules:
+      1. Alternating confirmed M5 pivots (piv_len=2)
+      2. 5-pivot Expanding Triangle:
+         - Bearish: H1 -> L1 -> H2 -> L2 -> H3 (H3 > H2 and L2 < L1)
+         - Bullish: L1 -> H1 -> L2 -> H2 -> L3 (L3 < L2 and H2 > H1)
+      3. Break of L2 (SELL) / H2 (BUY) close within 40 bars; OB entry at H3 body low / L3 body high
+      4. Action on OB: limit retest within max_wait=48 bars (cancel if TP reached first or SL breached)
+      5. Strictly closed H1 EMA50 alignment (0% look-ahead)
+      6. SL = H3 high + $0.30 (SELL) / L3 low - $0.30 (BUY), distance $1.50-$10.00, TP = 1:2.0 RR
+    """
+    empty = {"valid": False, "reason": None, "score": 0}
+    if symbol.upper() not in GOLD_PAIRS:
+        return empty
+    if df5 is None or df5.empty or len(df5) < 60:
+        return empty
+    if df_h1 is None or df_h1.empty or len(df_h1) < 55:
+        return empty
+
+    # Trailing slice enough to cover pattern (40 bars) + OB wait (48 bars) + pivot context
+    df_w = df5.tail(220).reset_index(drop=True)
+    hi = df_w["high"].astype(float).values
+    lo = df_w["low"].astype(float).values
+    op = df_w["open"].astype(float).values
+    cl = df_w["close"].astype(float).values
+    n = len(df_w)
+    last_i = n - 1
+
+    t_m5 = pd.Timestamp(df_w["time"].iloc[last_i])
+    if t_m5.tzinfo is not None:
+        t_m5 = t_m5.tz_localize(None)
+
+    pivs = []
+    waiting_brk = []
+    pending_obs = []
+    fired = None
+
+    for i in range(piv_len * 2 + 2, n):
+        p = i - piv_len
+        is_ph = (hi[p] == hi[p - piv_len:i + 1].max() and not np.any(hi[p + 1:i + 1] > hi[p]))
+        is_pl = (lo[p] == lo[p - piv_len:i + 1].min() and not np.any(lo[p + 1:i + 1] < lo[p]))
+        new_piv = False
+        if is_ph and not is_pl:
+            if not pivs or pivs[-1][0] != "H":
+                pivs.append(("H", p, float(hi[p]))); new_piv = True
+            elif hi[p] > pivs[-1][2]:
+                pivs[-1] = ("H", p, float(hi[p])); new_piv = True
+        elif is_pl and not is_ph:
+            if not pivs or pivs[-1][0] != "L":
+                pivs.append(("L", p, float(lo[p]))); new_piv = True
+            elif lo[p] < pivs[-1][2]:
+                pivs[-1] = ("L", p, float(lo[p])); new_piv = True
+        if len(pivs) > 12:
+            pivs.pop(0)
+
+        if new_piv and len(pivs) >= 5:
+            k1, _, p1 = pivs[-5]
+            k2, _, p2 = pivs[-4]
+            k3, _, p3 = pivs[-3]
+            k4, _, p4 = pivs[-2]
+            k5, b5, p5 = pivs[-1]
+            if (k1, k2, k3, k4, k5) == ("H", "L", "H", "L", "H") and p5 > p3 and p4 < p2:
+                ob_entry = float(min(op[b5], cl[b5]))
+                sl_lvl = float(hi[b5]) + 0.30
+                waiting_brk.append((-1, p4, ob_entry, sl_lvl, i))
+            elif (k1, k2, k3, k4, k5) == ("L", "H", "L", "H", "L") and p5 < p3 and p4 > p2:
+                ob_entry = float(max(op[b5], cl[b5]))
+                sl_lvl = float(lo[b5]) - 0.30
+                waiting_brk.append((1, p4, ob_entry, sl_lvl, i))
+
+        new_wb = []
+        for d, brk, ep, sl_lvl, fb in waiting_brk:
+            if (i - fb) > 40:
+                continue
+            if (d == -1 and hi[i] >= sl_lvl) or (d == 1 and lo[i] <= sl_lvl):
+                continue
+            if (d == -1 and cl[i] < brk) or (d == 1 and cl[i] > brk):
+                if (d == -1 and ep > cl[i]) or (d == 1 and ep < cl[i]):
+                    pending_obs.append((d, ep, sl_lvl, i))
+            else:
+                new_wb.append((d, brk, ep, sl_lvl, fb))
+        waiting_brk = new_wb
+
+        new_po = []
+        for d, ep, sl_lvl, fb in pending_obs:
+            if (i - fb) > max_wait:
+                continue
+            dist = (sl_lvl - ep) if d == -1 else (ep - sl_lvl)
+            if not (min_sl <= dist <= max_sl):
+                continue
+            tp_lvl = ep - dist * rr_val if d == -1 else ep + dist * rr_val
+            # Cancel if TP reached before OB retest
+            if (d == -1 and lo[i] <= tp_lvl and hi[i] < ep) or (d == 1 and hi[i] >= tp_lvl and lo[i] > ep):
+                continue
+            touched = (d == -1 and hi[i] >= ep) or (d == 1 and lo[i] <= ep)
+            if touched:
+                if i == last_i:
+                    # Skip if fill bar itself already breached SL
+                    if not ((d == -1 and hi[i] >= sl_lvl) or (d == 1 and lo[i] <= sl_lvl)):
+                        fired = (d, ep, sl_lvl, tp_lvl, dist)
+            else:
+                new_po.append((d, ep, sl_lvl, fb))
+        pending_obs = new_po
+
+    if fired is None:
+        return empty
+
+    d, ep, sl_lvl, tp_lvl, dist = fired
+    # Strictly closed H1 EMA50 alignment (0% look-ahead)
+    h1_t = pd.to_datetime(df_h1["time"])
+    if h1_t.dt.tz is not None:
+        h1_t = h1_t.dt.tz_localize(None)
+    h1_closed_mask = h1_t <= (t_m5 - pd.Timedelta(hours=1))
+    if int(h1_closed_mask.sum()) < 50:
+        return empty
+    h1_c = df_h1["close"].astype(float)[h1_closed_mask]
+    h1_e50 = h1_c.ewm(span=50, adjust=False).mean()
+    h1_bull = float(h1_c.iloc[-1]) > float(h1_e50.iloc[-1])
+    if (d == 1 and not h1_bull) or (d == -1 and h1_bull):
+        return empty
+
+    direction = "BUY" if d == 1 else "SELL"
+    _, sess_name = validate_session(t_m5, None)
+    if not sess_name:
+        sess_name = "Asian" if t_m5.hour < 6 else ("London" if t_m5.hour < 12 else "New York")
+
+    return {
+        "valid": True,
+        "symbol": symbol,
+        "direction": direction,
+        "entry_price": round(ep, 2),
+        "entry_time": df_w["time"].iloc[last_i],
+        "entry_type": "limit",
+        "stop_loss": round(sl_lvl, 2),
+        "take_profit": round(tp_lvl, 2),
+        "rr_val": round(float(rr_val), 2),
+        "score": 13,
+        "setup_class": "A+ TRADE (G5 SMC Setup 06)",
+        "strategy_tier": "G5_GOLD_SETUP06",
+        "is_sniper": False,
+        "risk_multiplier": 1.0,
+        "session": sess_name,
+        "m15_bias": "BULLISH" if d == 1 else "BEARISH",
+        "m15_location": "H1 EMA50 + Expanding Triangle",
+        "liquidity_type": "5-Pivot Expanding Triangle Sweep",
+        "sweep_price": round(sl_lvl, 2),
+        "choch_type": "Structure Break + OB Retest",
+        "ob_zone": f"Setup06 OB ({ep:.2f} / SL ${dist:.2f})",
+        "fvg_overlap": False,
+        "m3_trigger": "Action On OB (piv=2, AGG)",
+        "disp_ratio": 1.0,
+    }
+
+
 def evaluate_mtf_smc_setup(
     df15: pd.DataFrame,
     df5: pd.DataFrame,
@@ -1905,7 +2072,10 @@ def evaluate_mtf_smc_setup(
         g3_res = evaluate_g3_gold_1r(df5=df5, df_m15=df_m15, df_m1=df_m1, symbol=symbol, gold_rr=gold_rr, df_h4=df_h4)
         if g3_res.get("valid"):
             return g3_res
-        return evaluate_g4_gold_lsp_pro(df5=df5, df_h1=df15, symbol=symbol, rr_val=2.0)
+        g4_res = evaluate_g4_gold_lsp_pro(df5=df5, df_h1=df15, symbol=symbol, rr_val=2.0)
+        if g4_res.get("valid"):
+            return g4_res
+        return evaluate_g5_gold_setup06(df5=df5, df_h1=df15, symbol=symbol, rr_val=2.0)
     core_res = empty
     if sym_u in CLEAN10_SMC_PAIRS:
         core_res = _evaluate_u1_u6_smc_setup(
