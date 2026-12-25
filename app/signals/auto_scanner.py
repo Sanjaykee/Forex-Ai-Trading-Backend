@@ -678,6 +678,7 @@ _DEFAULT_MODEL_NAMES = {
     "U6_SNIPER": "U6 Sniper",
     "U7_RAID_RSI": "U7 Raid RSI",
     "G3_GOLD_1R": "G3 Gold 1R",
+    "G4_GOLD_LSP_PRO": "G4 Liquidity Sniper PRO",
 }
 
 
@@ -825,7 +826,8 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
     if is_immediate_mkt and "XAU" in symbol.upper():
         try:
             max_gold_drift = float(os.environ.get("GOLD_MAX_MKT_DRIFT_USD", "0.80"))
-            min_gold_rr    = float(os.environ.get("GOLD_MIN_LIVE_RR", "0.90"))
+            _default_min_rr = "1.70" if model_code == "G4_GOLD_LSP_PRO" else "0.90"
+            min_gold_rr    = float(os.environ.get("GOLD_MIN_LIVE_RR", _default_min_rr)) if model_code != "G4_GOLD_LSP_PRO" else float(os.environ.get("GOLD_LSP_MIN_LIVE_RR", _default_min_rr))
             _, get_live_price_fn, _, _ = get_fetcher()
             px = get_live_price_fn(symbol) if get_live_price_fn else None
             if px and px.get("bid") and px.get("ask"):
@@ -1475,8 +1477,8 @@ async def auto_scan_loop():
 
 
 async def gold_scan_loop():
-    """Dedicated 1-minute scan loop for XAUUSD (G3_GOLD_1R Sniper Option A: 08,10,12-16 UTC)."""
-    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (Sniper Option A: 08,10,12-16 UTC, Mon-Fri).")
+    """Dedicated 1-minute scan loop for XAUUSD (G3_GOLD_1R Option A: 08,10,12-16 UTC; G4_GOLD_LSP_PRO: 06-16 UTC)."""
+    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (G3: 08,10,12-16 UTC | G4 LSP PRO: 06-16 UTC, Mon-Fri).")
     await asyncio.sleep(20)
 
     while True:
@@ -1484,7 +1486,7 @@ async def gold_scan_loop():
         weekday = now_utc.weekday()
         hour    = now_utc.hour
         is_weekend = (weekday == 4 and hour >= 22) or weekday == 5 or (weekday == 6 and hour < 21)
-        if not is_weekend and hour in (8, 10, 12, 13, 14, 15, 16):
+        if not is_weekend and 6 <= hour < 17:
             from app.signals.scanner import PAIRS as _PAIRS
             gold_pairs = [p for p in _PAIRS if "XAU" in p.upper()]
             if gold_pairs:
