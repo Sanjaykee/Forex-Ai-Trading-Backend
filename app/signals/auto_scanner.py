@@ -675,8 +675,6 @@ def _validate_sl_direction(symbol: str, direction: str,
 # -- Signal data builder ------------------------------------------------------
 
 _DEFAULT_MODEL_NAMES = {
-    "U6_SNIPER": "U6 Sniper",
-    "U7_RAID_RSI": "U7 Raid RSI",
     "G3_GOLD_1R": "G3 Gold 1R",
     "G4_GOLD_LSP_PRO": "G4 Liquidity Sniper PRO",
     "G5_GOLD_SETUP06": "G5 SMC Setup 06",
@@ -688,9 +686,9 @@ def _build_signal_data(user, r: dict, entry_ref: float, sl: float, tp: float,
                        status: str, spread_pips: float = None) -> dict:
     raw_score  = r.get("score", 0)
     norm_score = round(raw_score / 14.0 * 100, 2)
-    model_code = r.get("strategy_tier", "U1_STANDARD")
+    model_code = r.get("strategy_tier", "G3_GOLD_1R")
     display_name = r.get("model_display_name") or _DEFAULT_MODEL_NAMES.get(
-        model_code, "U6 Sniper" if r.get("is_sniper") else "U1 Standard"
+        model_code, model_code
     )
     return {
         "user_id":          user.id,

@@ -53,10 +53,8 @@ CACHE_TAIL_FETCH = 6
 
 logger = logging.getLogger(__name__)
 
-# Multi-Model 16-Pair Universe (AUDUSD, AUDJPY, CADJPY, NZDCAD, CHFJPY, EURGBP removed; U6/U1 gated internally to CLEAN10_SMC_PAIRS; U7/U8 scan all 16 pairs)
+# Gold-Only Universe (Forex pairs and Forex models removed)
 PAIRS = [
-    "EURCHF", "CADCHF", "EURAUD", "GBPUSD", "EURCAD",
-    "USDCHF", "GBPAUD", "EURNZD", "AUDCHF", "USDJPY",
     "XAUUSD",
 ]
 

@@ -246,34 +246,35 @@ def upsert_setting(db: Session, user_id: int, key: str, value: str):
 # with zero database schema migrations needed.
 DEFAULT_STRATEGY_MODELS = [
     {
-        "model_code": "U6_SNIPER",
-        "display_name": "U6 Sniper",
-        "description": "High-WR A++ Tier (Pure SMC, No Judas open, D1 ADX >= 20)",
-        "is_enabled": True,
-        "risk_usd": 1.0,
-        "sort_order": 1,
-    },
-    {
-        "model_code": "U7_RAID_RSI",
-        "display_name": "U7 Raid RSI",
-        "description": "Session/4h Liquidity Raid + M15 RSI Exhaustion + M5 CHoCH -> 65% OB Limit (1:2.0 RR)",
-        "is_enabled": True,
-        "risk_usd": 1.0,
-        "rr_ratio": 2.0,
-        "sort_order": 2,
-    },
-    {
         "model_code": "G3_GOLD_1R",
         "display_name": "G3 Gold 1R",
         "description": "XAUUSD Only: M15 EMA20/50 Trend -> M5 EMA20 Pullback -> M1 Micro-CHoCH Immediate Market (1:1.0 RR)",
         "is_enabled": True,
         "risk_usd": 3.0,
         "rr_ratio": 1.0,
+        "sort_order": 1,
+    },
+    {
+        "model_code": "G4_GOLD_LSP_PRO",
+        "display_name": "G4 Liquidity Sniper PRO",
+        "description": "XAUUSD Only: M5 EMA50/200 + H1 EMA50 + RVOL >= 1.4 Pullback Bounce (1:2.0 RR)",
+        "is_enabled": True,
+        "risk_usd": 5.0,
+        "rr_ratio": 2.0,
+        "sort_order": 2,
+    },
+    {
+        "model_code": "G5_GOLD_SETUP06",
+        "display_name": "G5 SMC Setup 06",
+        "description": "XAUUSD Only: M5 Expanding Triangle Sweep + OB Limit Retest + H1 EMA50 (1:2.0 RR)",
+        "is_enabled": True,
+        "risk_usd": 5.0,
+        "rr_ratio": 2.0,
         "sort_order": 3,
     },
 ]
 
-_REMOVED_STRATEGY_MODELS = {"U1_STANDARD", "U8_FAIL_SWING"}
+_REMOVED_STRATEGY_MODELS = {"U1_STANDARD", "U6_SNIPER", "U7_RAID_RSI", "U8_FAIL_SWING"}
 
 
 def ensure_user_strategy_models(db: Session, user_id: int):
@@ -385,7 +386,7 @@ def resolve_model_execution_policy(
     Resolve whether a signal model is enabled for the user and its exact $ risk.
     Single source of truth for auto_scanner, manual scan, and Telegram alerts.
     """
-    code = (model_code or "U1_STANDARD").strip().upper()
+    code = (model_code or "G3_GOLD_1R").strip().upper()
     rows = get_user_strategy_models(db, user_id)
     row = next((r for r in rows if r.model_code.upper() == code), None)
     if row is None:

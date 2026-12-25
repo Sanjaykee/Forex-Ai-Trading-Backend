@@ -15,8 +15,6 @@ from app.risk.position_sizer import (
     calculate_lot_size, actual_risk_usd, _get_instrument_params
 )
 PAIRS = [
-    "EURCHF", "CADCHF", "EURAUD", "GBPUSD", "EURCAD",
-    "USDCHF", "GBPAUD", "EURNZD", "AUDCHF", "USDJPY",
     "XAUUSD",
 ]
 

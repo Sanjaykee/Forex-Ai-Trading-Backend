@@ -32,14 +32,10 @@ from app.analysis.smc.fvg import detect_fvg
 
 logger = logging.getLogger(__name__)
 
-# ── Option A+ (Zero-Lookahead 7M Live-Parity Validated): U1 (1:2.0 RR) & U6 (1:2.5 RR) ──
-# Multi-Model Expansion: U7_RAID_RSI (1:2.0 RR) & U8_FAIL_SWING (1:2.0 RR)
-CLEAN10_SMC_PAIRS = {"GBPUSD", "USDCHF", "EURCHF", "EURCAD"}
+# ── Gold-Only Universe (Forex pairs & U1/U6/U7/U8 models removed) ──
+CLEAN10_SMC_PAIRS = set()
 GOLD_PAIRS = {"XAUUSD"}
-ALL22_FOREX_PAIRS = [
-    "EURCHF", "CADCHF", "EURAUD", "GBPUSD", "EURCAD",
-    "USDCHF", "GBPAUD", "EURNZD", "AUDCHF", "USDJPY",
-]
+ALL22_FOREX_PAIRS = []
 U7_EXCLUDED_PAIRS = {"EURGBP", "USDCAD", "EURJPY"}
 U8_EXCLUDED_PAIRS = {"EURNZD", "EURCAD", "EURUSD", "EURCHF"}
 SNIPER_PAIRS = {"GBPUSD", "USDCHF", "EURCHF", "EURCAD"}
@@ -2076,28 +2072,7 @@ def evaluate_mtf_smc_setup(
         if g4_res.get("valid"):
             return g4_res
         return evaluate_g5_gold_setup06(df5=df5, df_h1=df15, symbol=symbol, rr_val=2.0)
-    core_res = empty
-    if sym_u in CLEAN10_SMC_PAIRS:
-        core_res = _evaluate_u1_u6_smc_setup(
-            df15=df15, df5=df5, df3=df3, symbol=symbol,
-            disp_threshold=disp_threshold, min_score=min_score, min_rr=min_rr,
-            allowed_sessions=allowed_sessions, df_m15=df_m15, df_h4=df_h4, df_d1=df_d1,
-        )
-        if core_res.get("valid"):
-            if core_res.get("strategy_tier") == "U1_STANDARD" and "Asian Range Fade" not in str(core_res.get("setup_class", "")):
-                entry_hr = pd.Timestamp(core_res.get("entry_time") or df5.iloc[-1]["time"]).hour
-                if entry_hr in U1_BLOCKED_HOURS_UTC:
-                    core_res = {**empty, "reason": f"u1_blocked_hour ({entry_hr:02d} UTC)", "score": core_res.get("score", 0)}
-                else:
-                    return core_res
-            else:
-                return core_res
-
-    u7_res = evaluate_u7_raid_rsi(df5=df5, df_m15=df_m15, symbol=symbol, allowed_sessions=allowed_sessions)
-    if u7_res.get("valid"):
-        return u7_res
-
-    return core_res if sym_u in CLEAN10_SMC_PAIRS else {**empty, "reason": "no_u7_setup"}
+    return {**empty, "reason": "non_gold_pair_disabled"}
 
 
 def _evaluate_u1_u6_smc_setup(

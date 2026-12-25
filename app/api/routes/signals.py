@@ -36,7 +36,7 @@ def scan(db: Session = Depends(get_db), user=Depends(get_current_user)):
 
     filtered_results = []
     for r in results:
-        model_code = r.get("strategy_tier", "U1_STANDARD")
+        model_code = r.get("strategy_tier", "G3_GOLD_1R")
         policy = crud.resolve_model_execution_policy(
             db, user.id, model_code, fallback_risk_usd=risk_usd, fallback_rr=rr_ratio
         )
@@ -133,8 +133,7 @@ def backtest_quick(days: int = 15, tf: str = "M3", db: Session = Depends(get_db)
     max_trades  = int(  crud.get_setting(db, user.id, "max_trades_day") or 3)
     max_losses  = int(  crud.get_setting(db, user.id, "max_losses_day") or 2)
 
-    PAIRS = ["EURUSD", "GBPUSD", "USDJPY", "USDCHF", "AUDUSD",
-             "NZDUSD", "USDCAD", "EURJPY", "GBPJPY"]
+    PAIRS = ["XAUUSD"]
 
     timeframes = ("M15", "M5") if tf.upper() == "BOTH" else (tf.upper(),)
 
