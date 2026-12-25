@@ -1916,7 +1916,6 @@ def evaluate_g5_gold_setup06(
 
     pivs = []
     waiting_brk = []
-    pending_obs = []
     fired = None
 
     for i in range(piv_len * 2 + 2, n):
@@ -1959,32 +1958,14 @@ def evaluate_g5_gold_setup06(
             if (d == -1 and hi[i] >= sl_lvl) or (d == 1 and lo[i] <= sl_lvl):
                 continue
             if (d == -1 and cl[i] < brk) or (d == 1 and cl[i] > brk):
-                if (d == -1 and ep > cl[i]) or (d == 1 and ep < cl[i]):
-                    pending_obs.append((d, ep, sl_lvl, i))
+                dist = (sl_lvl - ep) if d == -1 else (ep - sl_lvl)
+                if ((d == -1 and ep > cl[i]) or (d == 1 and ep < cl[i])) and (min_sl <= dist <= max_sl):
+                    tp_lvl = ep - dist * rr_val if d == -1 else ep + dist * rr_val
+                    if i == last_i:
+                        fired = (d, ep, sl_lvl, tp_lvl, dist)
             else:
                 new_wb.append((d, brk, ep, sl_lvl, fb))
         waiting_brk = new_wb
-
-        new_po = []
-        for d, ep, sl_lvl, fb in pending_obs:
-            if (i - fb) > max_wait:
-                continue
-            dist = (sl_lvl - ep) if d == -1 else (ep - sl_lvl)
-            if not (min_sl <= dist <= max_sl):
-                continue
-            tp_lvl = ep - dist * rr_val if d == -1 else ep + dist * rr_val
-            # Cancel if TP reached before OB retest
-            if (d == -1 and lo[i] <= tp_lvl and hi[i] < ep) or (d == 1 and hi[i] >= tp_lvl and lo[i] > ep):
-                continue
-            touched = (d == -1 and hi[i] >= ep) or (d == 1 and lo[i] <= ep)
-            if touched:
-                if i == last_i:
-                    # Skip if fill bar itself already breached SL
-                    if not ((d == -1 and hi[i] >= sl_lvl) or (d == 1 and lo[i] <= sl_lvl)):
-                        fired = (d, ep, sl_lvl, tp_lvl, dist)
-            else:
-                new_po.append((d, ep, sl_lvl, fb))
-        pending_obs = new_po
 
     if fired is None:
         return empty
@@ -2068,10 +2049,7 @@ def evaluate_mtf_smc_setup(
         g3_res = evaluate_g3_gold_1r(df5=df5, df_m15=df_m15, df_m1=df_m1, symbol=symbol, gold_rr=gold_rr, df_h4=df_h4)
         if g3_res.get("valid"):
             return g3_res
-        g4_res = evaluate_g4_gold_lsp_pro(df5=df5, df_h1=df15, symbol=symbol, rr_val=2.0)
-        if g4_res.get("valid"):
-            return g4_res
-        return evaluate_g5_gold_setup06(df5=df5, df_h1=df15, symbol=symbol, rr_val=2.0)
+        return evaluate_g4_gold_lsp_pro(df5=df5, df_h1=df15, symbol=symbol, rr_val=2.0)
     return {**empty, "reason": "non_gold_pair_disabled"}
 
 

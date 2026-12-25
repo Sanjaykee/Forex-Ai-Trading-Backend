@@ -677,7 +677,6 @@ def _validate_sl_direction(symbol: str, direction: str,
 _DEFAULT_MODEL_NAMES = {
     "G3_GOLD_1R": "G3 Gold 1R",
     "G4_GOLD_LSP_PRO": "G4 Liquidity Sniper PRO",
-    "G5_GOLD_SETUP06": "G5 SMC Setup 06",
 }
 
 
@@ -1476,8 +1475,8 @@ async def auto_scan_loop():
 
 
 async def gold_scan_loop():
-    """Dedicated 1-minute scan loop for XAUUSD (G3: 08,10,12-16 UTC | G4 LSP PRO: 06-16 UTC | G5 Setup 06: 24h Mon-Fri)."""
-    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (G3: 08,10,12-16 | G4: 06-16 | G5 Setup06: 24h Mon-Fri).")
+    """Dedicated 1-minute scan loop for XAUUSD (G3: 08,10,12-16 UTC | G4 LSP PRO: 06-16 UTC)."""
+    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (G3: 08,10,12-16 | G4: 06-16 UTC).")
     await asyncio.sleep(20)
 
     while True:

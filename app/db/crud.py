@@ -263,18 +263,9 @@ DEFAULT_STRATEGY_MODELS = [
         "rr_ratio": 2.0,
         "sort_order": 2,
     },
-    {
-        "model_code": "G5_GOLD_SETUP06",
-        "display_name": "G5 SMC Setup 06",
-        "description": "XAUUSD Only: M5 Expanding Triangle Sweep + OB Limit Retest + H1 EMA50 (1:2.0 RR)",
-        "is_enabled": True,
-        "risk_usd": 5.0,
-        "rr_ratio": 2.0,
-        "sort_order": 3,
-    },
 ]
 
-_REMOVED_STRATEGY_MODELS = {"U1_STANDARD", "U6_SNIPER", "U7_RAID_RSI", "U8_FAIL_SWING"}
+_REMOVED_STRATEGY_MODELS = {"U1_STANDARD", "U6_SNIPER", "U7_RAID_RSI", "U8_FAIL_SWING", "G5_GOLD_SETUP06"}
 
 
 def ensure_user_strategy_models(db: Session, user_id: int):
