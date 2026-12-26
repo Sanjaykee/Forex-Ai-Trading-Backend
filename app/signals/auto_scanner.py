@@ -1475,8 +1475,8 @@ async def auto_scan_loop():
 
 
 async def gold_scan_loop():
-    """Dedicated 1-minute scan loop for XAUUSD (G3: 08,10,12-16 UTC | G4 LSP PRO: 06-16 UTC)."""
-    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (G3: 08,10,12-16 | G4: 06-16 UTC).")
+    """Dedicated 1-minute scan loop for XAUUSD (G3: 08,10,12-16 UTC | G4 LSP PRO: 12-16 UTC NY only)."""
+    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (G3: 08,10,12-16 | G4: 12-16 UTC NY only).")
     await asyncio.sleep(20)
 
     while True:

@@ -1746,7 +1746,7 @@ def evaluate_g4_gold_lsp_pro(
     Validated 9-month (2026-03-24 -> 2026-12-24, $5 risk, $0.25 spread, 0% look-ahead):
       - 59 trades (6.6/mo) | 52.5% WR | +$239.34 | DD $24.4 | Max CL 3 | 9/9 green months
     Rules:
-      1. Active hours: 06:00 - 16:59 UTC
+      1. Active hours: 12:00 - 16:59 UTC (New York session only — London removed after 9M audit)
       2. M5 EMA50 > EMA200 (BUY) / EMA50 < EMA200 (SELL)
       3. Strictly closed H1 close > H1 EMA50 (BUY) / < (SELL)
       4. Pullback Bounce on M5 EMA50 (low <= EMA50 & close > EMA50 & close > prev_close; mirror SELL)
@@ -1765,7 +1765,7 @@ def evaluate_g4_gold_lsp_pro(
     t_m5 = pd.Timestamp(df5["time"].iloc[-1])
     if t_m5.tzinfo is not None:
         t_m5 = t_m5.tz_localize(None)
-    if not (6 <= t_m5.hour < 17):
+    if not (12 <= t_m5.hour < 17):
         return empty
 
     # Compute M5 indicators
