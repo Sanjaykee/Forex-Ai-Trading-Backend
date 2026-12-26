@@ -677,6 +677,7 @@ def _validate_sl_direction(symbol: str, direction: str,
 _DEFAULT_MODEL_NAMES = {
     "G3_GOLD_1R": "G3 Gold 1R",
     "G4_GOLD_LSP_PRO": "G4 Liquidity Sniper PRO",
+    "G6_GOLD_ASIAN_SWEEP": "G6 Asian NY Sweep",
 }
 
 
@@ -824,8 +825,8 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
     if is_immediate_mkt and "XAU" in symbol.upper():
         try:
             max_gold_drift = float(os.environ.get("GOLD_MAX_MKT_DRIFT_USD", "0.80"))
-            _default_min_rr = "1.70" if model_code == "G4_GOLD_LSP_PRO" else "0.90"
-            min_gold_rr    = float(os.environ.get("GOLD_MIN_LIVE_RR", _default_min_rr)) if model_code != "G4_GOLD_LSP_PRO" else float(os.environ.get("GOLD_LSP_MIN_LIVE_RR", _default_min_rr))
+            _default_min_rr = "1.70" if model_code == "G4_GOLD_LSP_PRO" else ("1.25" if model_code == "G6_GOLD_ASIAN_SWEEP" else "0.90")
+            min_gold_rr    = float(os.environ.get("GOLD_MIN_LIVE_RR", _default_min_rr)) if model_code not in ("G4_GOLD_LSP_PRO", "G6_GOLD_ASIAN_SWEEP") else float(os.environ.get("GOLD_LSP_MIN_LIVE_RR" if model_code == "G4_GOLD_LSP_PRO" else "GOLD_ASIAN_MIN_LIVE_RR", _default_min_rr))
             _, get_live_price_fn, _, _ = get_fetcher()
             px = get_live_price_fn(symbol) if get_live_price_fn else None
             if px and px.get("bid") and px.get("ask"):
@@ -1475,8 +1476,8 @@ async def auto_scan_loop():
 
 
 async def gold_scan_loop():
-    """Dedicated 1-minute scan loop for XAUUSD (G3: 08,10,12-16 UTC | G4 LSP PRO: 12-16 UTC NY only)."""
-    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (G3: 08,10,12-16 | G4: 12-16 UTC NY only).")
+    """Dedicated 1-minute scan loop for XAUUSD (G6 Asian: 00-05:30 | G3: 08,10,12-16 | G4 NY: 12-16 UTC)."""
+    logger.info("[GoldScanner] Started dedicated 1-minute XAUUSD loop (G6: 00-05:30 | G3: 08,10,12-16 | G4: 12-16 UTC).")
     await asyncio.sleep(20)
 
     while True:

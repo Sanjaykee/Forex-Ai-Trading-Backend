@@ -257,15 +257,32 @@ DEFAULT_STRATEGY_MODELS = [
     {
         "model_code": "G4_GOLD_LSP_PRO",
         "display_name": "G4 Liquidity Sniper PRO",
-        "description": "XAUUSD Only: M5 EMA50/200 + H1 EMA50 + RVOL >= 1.4 Pullback Bounce (1:2.0 RR)",
+        "description": "XAUUSD Only: M5 EMA50/200 + H1 EMA50 + RVOL >= 1.4 Pullback Bounce (NY 12-16 UTC, 1:2.0 RR)",
         "is_enabled": True,
         "risk_usd": 5.0,
         "rr_ratio": 2.0,
         "sort_order": 2,
     },
+    {
+        "model_code": "G6_GOLD_ASIAN_SWEEP",
+        "display_name": "G6 Asian NY Sweep",
+        "description": "XAUUSD Only: Prev NY H/L Sweep & Reclaim during Asian 00:00-05:30 UTC (1:1.5 RR)",
+        "is_enabled": True,
+        "risk_usd": 5.0,
+        "rr_ratio": 1.5,
+        "sort_order": 3,
+    },
 ]
 
-_REMOVED_STRATEGY_MODELS = {"U1_STANDARD", "U6_SNIPER", "U7_RAID_RSI", "U8_FAIL_SWING", "G5_GOLD_SETUP06"}
+_REMOVED_STRATEGY_MODELS = {
+    "U1_STANDARD",
+    "U6_SNIPER",
+    "U7_RAID_RSI",
+    "U8_FAIL_SWING",
+    "G5_GOLD_SETUP06",
+    "G5_GOLD_VWAP_PB",
+    "G5_GOLD_MTF_HYBRID",
+}
 
 
 def ensure_user_strategy_models(db: Session, user_id: int):

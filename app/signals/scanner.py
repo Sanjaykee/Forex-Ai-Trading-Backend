@@ -663,7 +663,8 @@ def scan_mtf_smc_pair(symbol: str, disp_threshold: float = 0.8, min_score: int =
     min_req_rr = (
         0.95 if setup.get("strategy_tier") == "G3_GOLD_1R"
         else (1.95 if setup.get("strategy_tier") == "G4_GOLD_LSP_PRO"
-              else (2.45 if setup.get("is_sniper") else MIN_RR_AFTER_FILL))
+              else (1.45 if setup.get("strategy_tier") == "G6_GOLD_ASIAN_SWEEP"
+                    else (2.45 if setup.get("is_sniper") else MIN_RR_AFTER_FILL)))
     )
     if effective_rr < min_req_rr:
         logger.info(
@@ -912,6 +913,8 @@ def scan_pair_all_m5_candles(
             min_req_rr = 0.95
         elif setup.get("strategy_tier") == "G4_GOLD_LSP_PRO":
             min_req_rr = 1.95
+        elif setup.get("strategy_tier") == "G6_GOLD_ASIAN_SWEEP":
+            min_req_rr = 1.45
         elif setup.get("is_sniper"):
             min_req_rr = 2.45
         else:
