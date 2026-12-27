@@ -272,6 +272,15 @@ DEFAULT_STRATEGY_MODELS = [
         "rr_ratio": 1.5,
         "sort_order": 3,
     },
+    {
+        "model_code": "G7_GOLD_ASIA_BO",
+        "display_name": "G7 Asia Range BO",
+        "description": "XAUUSD Only: Asian 00-05 UTC Range Breakout + H1 EMA50 + Ext>=0.15/Rng>=0.8 ATR (05-08 UTC, 1:1.5 RR)",
+        "is_enabled": True,
+        "risk_usd": 5.0,
+        "rr_ratio": 1.5,
+        "sort_order": 4,
+    },
 ]
 
 _REMOVED_STRATEGY_MODELS = {

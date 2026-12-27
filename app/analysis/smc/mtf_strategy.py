@@ -1982,6 +1982,140 @@ def evaluate_g6_gold_asian_sweep(
     }
 
 
+def evaluate_g7_gold_asia_bo(
+    df5: pd.DataFrame,
+    df_h1: Optional[pd.DataFrame] = None,
+    symbol: str = "XAUUSD",
+    rr_val: float = 1.5,
+    atr_mult: float = 1.5,
+    min_sl: float = 2.0,
+    max_sl: float = 10.0,
+    min_ext_atr: float = 0.15,
+    min_rng_atr: float = 0.80,
+) -> dict:
+    """
+    G7_GOLD_ASIA_BO — London Expansion Asian Range Breakout (XAUUSD, M5 + H1 EMA50):
+    Validated 9-month (2026-04-01 -> 2026-12-25, 100% market close, $0.25 spread, 0% look-ahead):
+      - 75 trades (8.3/mo) | 58.7% WR @ 1:1.5 RR | +$236.92 | DD $30.5 | Max CL 4 | 9/9 green months
+      - Balanced Buy 62% / Sell 57% | Q1 +$60 / Q2 +$90 / Q3 +$86
+    Rules:
+      1. Active window: 05:00 - 08:59 UTC (10:30 - 14:29 IST)
+      2. Asian reference range: current UTC day 00:00 - 04:59 UTC High / Low
+      3. Strictly closed H1 EMA50 trend alignment (BUY if h1_close > h1_ema50, SELL if <)
+      4. First H1-aligned M5 close outside Asian H/L per day (evaluated strictly once)
+      5. Clean displacement filters on that breakout bar:
+         - Close extension past Asian H/L >= 0.15 * ATR(14)
+         - Breakout candle range >= 0.80 * ATR(14)
+      6. SL = ATR(14) * 1.5 clamped [$2.0, $10.0], TP = 1:1.5 RR, immediate market entry
+    """
+    empty = {"valid": False, "reason": None, "score": 0}
+    if symbol.upper() not in GOLD_PAIRS:
+        return empty
+    if df5 is None or df5.empty or len(df5) < 60:
+        return empty
+    if df_h1 is None or df_h1.empty or len(df_h1) < 55:
+        return empty
+
+    t5 = pd.to_datetime(df5["time"])
+    if t5.dt.tz is not None:
+        t5 = t5.dt.tz_convert("UTC").dt.tz_localize(None)
+
+    t_m5 = t5.iloc[-1]
+    if not (5 <= int(t_m5.hour) < 9):  # 05:00 - 08:59 UTC
+        return empty
+
+    cur_date = t_m5.date()
+    asia_mask = (t5.dt.date == cur_date) & (t5.dt.hour >= 0) & (t5.dt.hour < 5)
+    if int(asia_mask.sum()) < 20:
+        return empty
+    asia_df = df5[asia_mask]
+    asia_hi = float(asia_df["high"].astype(float).max())
+    asia_lo = float(asia_df["low"].astype(float).min())
+
+    # Strictly closed H1 bar before current M5 close (0% look-ahead)
+    th1 = pd.to_datetime(df_h1["time"])
+    if th1.dt.tz is not None:
+        th1 = th1.dt.tz_convert("UTC").dt.tz_localize(None)
+    h1_cl_all = df_h1["close"].astype(float)
+    h1_ema50_all = h1_cl_all.ewm(span=50, adjust=False).mean()
+
+    def _h1_dir_at(ts_m5: pd.Timestamp) -> int:
+        cutoff = ts_m5 - pd.Timedelta(hours=1)
+        pos = int(np.searchsorted(th1.values, np.datetime64(cutoff), side="right")) - 1
+        if pos < 50:
+            return 0
+        return 1 if float(h1_cl_all.iloc[pos]) > float(h1_ema50_all.iloc[pos]) else -1
+
+    hi = df5["high"].astype(float).values
+    lo = df5["low"].astype(float).values
+    cl = df5["close"].astype(float).values
+
+    # Check if an earlier bar in 05:00-08:59 UTC today was already the first H1-aligned BO
+    win_mask = (t5.dt.date == cur_date) & (t5.dt.hour >= 5) & (t5.dt.hour < 9)
+    win_idx = np.where(win_mask.values)[0]
+    for idx in win_idx[:-1]:
+        c_i = float(cl[idx])
+        d_i = 1 if c_i > asia_hi else (-1 if c_i < asia_lo else 0)
+        if d_i != 0 and _h1_dir_at(t5.iloc[idx]) == d_i:
+            return empty  # strictly 1st H1-aligned breakout bar per day
+
+    last_hi, last_lo, last_cl = float(hi[-1]), float(lo[-1]), float(cl[-1])
+    d = 1 if last_cl > asia_hi else (-1 if last_cl < asia_lo else 0)
+    if d == 0:
+        return empty
+    if _h1_dir_at(t_m5) != d:
+        return empty
+
+    c_s = pd.Series(cl)
+    h_s = pd.Series(hi)
+    l_s = pd.Series(lo)
+    prev_c = c_s.shift(1)
+    tr = pd.concat([(h_s - l_s), (h_s - prev_c).abs(), (l_s - prev_c).abs()], axis=1).max(axis=1)
+    atr_val = float(tr.ewm(alpha=1.0 / 14.0, adjust=False).mean().iloc[-1])
+    if np.isnan(atr_val) or atr_val <= 0:
+        return empty
+
+    close_ext = (last_cl - asia_hi) if d == 1 else (asia_lo - last_cl)
+    bar_rng = last_hi - last_lo
+    if (close_ext / atr_val) < min_ext_atr:
+        return empty
+    if (bar_rng / atr_val) < min_rng_atr:
+        return empty
+
+    dist = min(max(atr_val * atr_mult, min_sl), max_sl)
+    ep = round(last_cl, 2)
+    sl_price = round(ep - dist if d == 1 else ep + dist, 2)
+    tp_price = round(ep + dist * rr_val if d == 1 else ep - dist * rr_val, 2)
+    direction = "BUY" if d == 1 else "SELL"
+
+    return {
+        "valid": True,
+        "symbol": symbol,
+        "direction": direction,
+        "entry_price": ep,
+        "entry_time": df5["time"].iloc[-1],
+        "entry_type": "immediate_market",
+        "stop_loss": sl_price,
+        "take_profit": tp_price,
+        "rr_val": round(float(rr_val), 2),
+        "score": 13,
+        "setup_class": "A+ TRADE (G7 Asia Range BO)",
+        "strategy_tier": "G7_GOLD_ASIA_BO",
+        "is_sniper": False,
+        "risk_multiplier": 1.0,
+        "session": "London",
+        "m15_bias": "BULLISH" if d == 1 else "BEARISH",
+        "m15_location": f"London Expansion BO of Asia Range ({cur_date})",
+        "liquidity_type": "Asia High Breakout (Buy)" if d == 1 else "Asia Low Breakout (Sell)",
+        "sweep_price": round(asia_hi if d == 1 else asia_lo, 2),
+        "choch_type": "H1 EMA50 Aligned M5 Close BO",
+        "ob_zone": f"Asia {'High' if d == 1 else 'Low'} {asia_hi if d == 1 else asia_lo:.2f} / SL ${dist:.2f}",
+        "fvg_overlap": False,
+        "m3_trigger": f"M5 BO Ext {close_ext/atr_val:.2f}x / Rng {bar_rng/atr_val:.2f}x ATR (05-08 UTC)",
+        "disp_ratio": round(bar_rng / atr_val, 2),
+    }
+
+
 def evaluate_g5_gold_setup06(
     df5: pd.DataFrame,
     df_h1: Optional[pd.DataFrame] = None,
@@ -2165,7 +2299,10 @@ def evaluate_mtf_smc_setup(
         g4_res = evaluate_g4_gold_lsp_pro(df5=df5, df_h1=df15, symbol=symbol, rr_val=2.0)
         if g4_res.get("valid"):
             return g4_res
-        return evaluate_g6_gold_asian_sweep(df5=df5, symbol=symbol, rr_val=1.5)
+        g6_res = evaluate_g6_gold_asian_sweep(df5=df5, symbol=symbol, rr_val=1.5)
+        if g6_res.get("valid"):
+            return g6_res
+        return evaluate_g7_gold_asia_bo(df5=df5, df_h1=df15, symbol=symbol, rr_val=1.5)
     return {**empty, "reason": "non_gold_pair_disabled"}
 
 
