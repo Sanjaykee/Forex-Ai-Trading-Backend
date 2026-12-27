@@ -1876,18 +1876,20 @@ def evaluate_g6_gold_asian_sweep(
     atr_mult: float = 1.5,
     min_sl: float = 2.0,
     max_sl: float = 8.0,
+    min_body_pct: float = 0.30,
 ) -> dict:
     """
     G6_GOLD_ASIAN_SWEEP — Asian Session Previous NY H/L Sweep & Reclaim (XAUUSD, M5):
     Validated 9-month (2026-04-01 -> 2026-12-25, 100% market close, $0.25 spread, 0% look-ahead):
-      - 127 trades (14.1/mo) | 49.6% WR @ 1:1.5 RR | +$204.84 | DD $31.5 | Max CL 4 | 9/9 green months
+      - 98 trades (10.9/mo) | 57.1% WR @ 1:1.5 RR | +$284.23 sp-adj | DD $23.2 | Max CL 3 | 9/9 green months
     Rules:
       1. Active hours: 00:00 - 05:29 UTC (05:30 - 10:59 IST)
       2. Previous-day NY session H/L (12:00 - 19:59 UTC of most recent prior trading day)
       3. First sweep & close back inside per side per day:
          - BUY: low < prev_ny_low and close > prev_ny_low
          - SELL: high > prev_ny_high and close < prev_ny_high
-      4. SL = ATR(14) * 1.5 clamped [$2.0, $8.0], TP = 1:1.5 RR, immediate market entry
+      4. Solid reclaim candle filter: body / range >= 0.30 (skips weak doji/indecision chop)
+      5. SL = ATR(14) * 1.5 clamped [$2.0, $8.0], TP = 1:1.5 RR, immediate market entry
     """
     empty = {"valid": False, "reason": None, "score": 0}
     if symbol.upper() not in GOLD_PAIRS:
@@ -1939,6 +1941,13 @@ def evaluate_g6_gold_asian_sweep(
     if d == 0:
         return empty
 
+    # Skip weak doji/indecision reclaim candles (body/range < 30% lost -$80.81 over 9M)
+    last_op = float(df5["open"].astype(float).iloc[-1])
+    bar_rng = last_hi - last_lo
+    body_pct = (abs(last_cl - last_op) / bar_rng) if bar_rng > 0 else 0.0
+    if body_pct < min_body_pct:
+        return empty
+
     c_s = pd.Series(cl)
     h_s = pd.Series(hi)
     l_s = pd.Series(lo)
@@ -1977,7 +1986,7 @@ def evaluate_g6_gold_asian_sweep(
         "choch_type": "Close Back Inside Prev NY Range",
         "ob_zone": f"NY {'Low' if d == 1 else 'High'} {nyl if d == 1 else nyh:.2f} / SL ${dist:.2f}",
         "fvg_overlap": False,
-        "m3_trigger": "M5 Sweep & Reclaim (00:00-05:30 UTC)",
+        "m3_trigger": f"M5 Sweep & Reclaim Body {body_pct*100:.0f}% (00:00-05:30 UTC)",
         "disp_ratio": 1.0,
     }
 

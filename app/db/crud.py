@@ -266,7 +266,7 @@ DEFAULT_STRATEGY_MODELS = [
     {
         "model_code": "G6_GOLD_ASIAN_SWEEP",
         "display_name": "G6 Asian NY Sweep",
-        "description": "XAUUSD Only: Prev NY H/L Sweep & Reclaim during Asian 00:00-05:30 UTC (1:1.5 RR)",
+        "description": "XAUUSD Only: Prev NY H/L Sweep & Reclaim + Body>=30% during Asian 00:00-05:30 UTC (1:1.5 RR)",
         "is_enabled": True,
         "risk_usd": 5.0,
         "rr_ratio": 1.5,
