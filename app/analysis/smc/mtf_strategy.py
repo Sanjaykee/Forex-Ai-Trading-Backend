@@ -1593,14 +1593,16 @@ def evaluate_g3_gold_1r(
     symbol: str = "XAUUSD",
     gold_rr: float = 1.0,
     df_h4: Optional[pd.DataFrame] = None,
+    min_rng_atr: float = 0.80,
 ) -> dict:
     """
-    G3_GOLD_1R Sniper Option A (XAUUSD 1:1 RR — 77.5% WR, 40 trades/3M, no look-ahead):
+    G3_GOLD_1R Sniper Option A (XAUUSD 1:1 RR — 76.5% WR, DD $8.3, 4/4 green over 3.3M M1):
       1. Active hours: 08, 10, 12-16 UTC (13:30, 15:30, 17:30-22:29 IST).
       2. M15 Trend + Momentum: Closed M15 Close > EMA20 > EMA50 (BUY) or < (SELL),
          with |EMA20 - EMA50| >= $2.00 (no flat chop).
       3. H4 Trend Alignment: Closed H4 Close > EMA20 (BUY) or < EMA20 (SELL).
-      4. M5 EMA20 Pullback: Closed M5 candle touches M5 EMA20 and closes in trend direction.
+      4. M5 EMA20 Pullback: Closed M5 candle touches M5 EMA20 and closes in trend direction,
+         with M5 candle range >= 0.80 * ATR(14) (skips dead/tiny chop candles).
       5. M1 Micro-CHoCH: Closed M1 swing break inside the M5 pullback zone (last 25 min).
       6. Option B real-time entry: entry = M5 close (t_m5), SL $2.00-$4.50, fixed 1:1.0 RR.
     """
@@ -1615,6 +1617,16 @@ def evaluate_g3_gold_1r(
 
     o5, h5, l5, c5 = float(c_row["open"]), float(c_row["high"]), float(c_row["low"]), float(c_row["close"])
     e20_5 = float(df5["close"].tail(100).astype(float).ewm(span=20, adjust=False).mean().iloc[-1])
+
+    # Skip tiny dead M5 pullback candles (range < 0.80 * ATR14 gave 55.6% WR / +$0.78 over 3.3M)
+    h5_s = df5["high"].tail(100).astype(float)
+    l5_s = df5["low"].tail(100).astype(float)
+    c5_s = df5["close"].tail(100).astype(float)
+    prev_c5 = c5_s.shift(1)
+    tr5 = pd.concat([(h5_s - l5_s), (h5_s - prev_c5).abs(), (l5_s - prev_c5).abs()], axis=1).max(axis=1)
+    atr5_val = float(tr5.ewm(alpha=1.0 / 14.0, adjust=False).mean().iloc[-1])
+    if np.isnan(atr5_val) or atr5_val <= 0 or ((h5 - l5) / atr5_val) < min_rng_atr:
+        return empty
 
     m15_closed = _closed_m15_tail(df_m15, t_m5 - timedelta(minutes=10), tail_n=150)
     if len(m15_closed) < 50:
@@ -1730,7 +1742,7 @@ def evaluate_g3_gold_1r(
         "choch_type": "M1 Micro-CHoCH",
         "ob_zone": f"EMA20 Pullback ({z_lo:.2f}-{z_hi:.2f})",
         "fvg_overlap": False,
-        "m3_trigger": "M1 Micro-CHoCH (Immediate Market)",
+        "m3_trigger": f"M1 Micro-CHoCH + M5 Rng {(h5-l5)/atr5_val:.2f}x ATR (Immediate Market)",
         "disp_ratio": 1.0,
     }
 
