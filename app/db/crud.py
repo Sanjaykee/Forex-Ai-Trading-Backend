@@ -257,7 +257,7 @@ DEFAULT_STRATEGY_MODELS = [
     {
         "model_code": "G4_GOLD_LSP_PRO",
         "display_name": "G4 Liquidity Sniper PRO",
-        "description": "XAUUSD Only: M5 EMA50/200 + H1 EMA50 + RVOL >= 1.4 Pullback Bounce (NY 12-16 UTC, 1:2.0 RR)",
+        "description": "XAUUSD Only: M5 EMA50/200 + H1 EMA50 + RVOL >= 1.3 Pullback Bounce (NY 12-16 UTC, 1:2.0 RR)",
         "is_enabled": True,
         "risk_usd": 5.0,
         "rr_ratio": 2.0,

@@ -1743,14 +1743,14 @@ def evaluate_g4_gold_lsp_pro(
 ) -> dict:
     """
     G4_GOLD_LSP_PRO — Liquidity Sniper PRO (XAUUSD, M5):
-    Validated 9-month (2026-03-24 -> 2026-12-24, $5 risk, $0.25 spread, 0% look-ahead):
-      - 59 trades (6.6/mo) | 52.5% WR | +$239.34 | DD $24.4 | Max CL 3 | 9/9 green months
+    Validated 9-month (2026-04-01 -> 2026-12-25, lot=0.01, $0.25 spread, 0% look-ahead):
+      - 46 trades (5.1/mo) | 65.2% WR | +$318.32 sp-adj | DD $19.7 | Max CL 3 | 9/9 green months
     Rules:
       1. Active hours: 12:00 - 16:59 UTC (New York session only — London removed after 9M audit)
       2. M5 EMA50 > EMA200 (BUY) / EMA50 < EMA200 (SELL)
       3. Strictly closed H1 close > H1 EMA50 (BUY) / < (SELL)
       4. Pullback Bounce on M5 EMA50 (low <= EMA50 & close > EMA50 & close > prev_close; mirror SELL)
-      5. Relative Volume (vol / SMA20(vol)) >= 1.4
+      5. Relative Volume (vol / SMA20(vol)) >= 1.3
       6. Rejection wick >= 30% of candle range in trade direction
       7. SL = ATR(14) * 1.5 ($2.0 - $10.0), TP = 1:2.0 RR
     """
@@ -1788,7 +1788,7 @@ def evaluate_g4_gold_lsp_pro(
     if pd.isna(vol_ma) or vol_ma <= 0:
         return empty
     rvol = float(vol.iloc[-1] / vol_ma)
-    if rvol < 1.4:
+    if rvol < 1.3:
         return empty
 
     e50_i = float(ema50.iloc[-1])
@@ -1864,7 +1864,7 @@ def evaluate_g4_gold_lsp_pro(
         "choch_type": f"Rejection Wick {wick_ratio*100:.0f}%",
         "ob_zone": f"EMA50 ({e50_i:.2f}) / ATR SL ${dist:.2f}",
         "fvg_overlap": False,
-        "m3_trigger": "M5 EMA50 Bounce + RVOL>=1.4 + Wick>=30%",
+        "m3_trigger": "M5 EMA50 Bounce + RVOL>=1.3 + Wick>=30%",
         "disp_ratio": round(rvol, 2),
     }
 
