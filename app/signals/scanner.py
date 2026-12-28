@@ -927,7 +927,7 @@ def scan_pair_all_m5_candles(
             "direction":        direction,
             "entry_price":      entry_price,
             "signal_entry":     entry_price,
-            "entry_type":       "market",
+            "entry_type":       setup.get("entry_type", "market"),
             "stop_loss":        sl_price,
             "take_profit":      tp_price,
             "rr_ratio":         "1:%.2f" % effective_rr,
