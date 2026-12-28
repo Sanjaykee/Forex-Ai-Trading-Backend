@@ -818,34 +818,40 @@ def _handle_auto_execute(db, user, r: dict, entry_ref: float, sl: float,
     direction = r["direction"]
 
     model_code = r.get("strategy_tier", "U1_STANDARD")
-    is_immediate_mkt = (model_code == "G3_GOLD_1R" or r.get("entry_type") == "immediate_market")
+    is_immediate_mkt = (
+        model_code in ("G3_GOLD_1R", "G4_GOLD_LSP_PRO", "G6_GOLD_ASIAN_SWEEP", "G7_GOLD_ASIA_BO")
+        or r.get("entry_type") in ("immediate_market", "market")
+    )
 
     # Live slippage & RR guard for Gold immediate market orders:
     # Check actual MT5 bid/ask before inserting the trade or submitting a market
     # order so stale entry_ref prices cannot collapse RR (e.g. 1:1.0 -> 1:0.33).
     if is_immediate_mkt and "XAU" in symbol.upper():
         try:
-            max_gold_drift = float(os.environ.get("GOLD_MAX_MKT_DRIFT_USD", "0.80"))
+            max_adv_drift = float(os.environ.get("GOLD_MAX_MKT_DRIFT_USD", "0.80"))
             _default_min_rr = "1.70" if model_code == "G4_GOLD_LSP_PRO" else ("1.25" if model_code in ("G6_GOLD_ASIAN_SWEEP", "G7_GOLD_ASIA_BO") else "0.90")
             min_gold_rr    = float(os.environ.get("GOLD_MIN_LIVE_RR", _default_min_rr)) if model_code not in ("G4_GOLD_LSP_PRO", "G6_GOLD_ASIAN_SWEEP", "G7_GOLD_ASIA_BO") else float(os.environ.get("GOLD_LSP_MIN_LIVE_RR" if model_code == "G4_GOLD_LSP_PRO" else "GOLD_ASIAN_MIN_LIVE_RR", _default_min_rr))
             _, get_live_price_fn, _, _ = get_fetcher()
             px = get_live_price_fn(symbol) if get_live_price_fn else None
             if px and px.get("bid") and px.get("ask"):
                 live_fill = float(px["ask"]) if direction == "BUY" else float(px["bid"])
-                drift_usd = abs(live_fill - entry_ref)
                 if direction == "BUY":
+                    adv_drift   = max(0.0, live_fill - entry_ref)
                     live_risk   = live_fill - sl
                     live_reward = tp - live_fill
                 else:
+                    adv_drift   = max(0.0, entry_ref - live_fill)
                     live_risk   = sl - live_fill
                     live_reward = live_fill - tp
                 live_rr = (live_reward / live_risk) if live_risk > 0 else 0.0
-                if drift_usd > max_gold_drift or live_rr < min_gold_rr:
+                # Allow any favorable pullback (live_fill closer to SL = better RR)
+                # as long as price is still safely inside SL (live_risk > 0).
+                if live_risk <= 0 or adv_drift > max_adv_drift or live_rr < min_gold_rr:
                     logger.warning(
                         "[VariantC] %s %s [%s] skipped by live Gold guard: "
-                        "ref=%.2f live_fill=%.2f drift=$%.2f (max $%.2f) live_rr=%.2f (min %.2f)",
+                        "ref=%.2f live_fill=%.2f adv=$%.2f (max $%.2f) live_risk=$%.2f live_rr=%.2f (min %.2f)",
                         symbol, direction, model_code, entry_ref, live_fill,
-                        drift_usd, max_gold_drift, live_rr, min_gold_rr,
+                        adv_drift, max_adv_drift, live_risk, live_rr, min_gold_rr,
                     )
                     return
         except Exception as _gx:
